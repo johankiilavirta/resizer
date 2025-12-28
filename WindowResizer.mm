@@ -57,10 +57,23 @@ AXUIElementRef getWindowForPID(pid_t pid, const std::string& windowTitle) {
         }
     }
 
-    // If no match found by title, use the first window
-    if (!matchedWindow && windowCount > 0) {
-        matchedWindow = (AXUIElementRef)CFArrayGetValueAtIndex(windows, 0);
-        CFRetain(matchedWindow);
+    // If no match found by title, try to get the FOCUSED window first
+    if (!matchedWindow) {
+        AXUIElementRef focusedWindow = nullptr;
+        AXError focusErr = AXUIElementCopyAttributeValue(appRef, kAXFocusedWindowAttribute, (CFTypeRef*)&focusedWindow);
+        if (focusErr == kAXErrorSuccess && focusedWindow) {
+            matchedWindow = focusedWindow;
+            std::cout << "No title match, using focused window" << std::endl;
+        } else if (windowCount > 0) {
+            // Last resort: use first window
+            matchedWindow = (AXUIElementRef)CFArrayGetValueAtIndex(windows, 0);
+            CFRetain(matchedWindow);
+            std::cout << "No title match, no focused window, using first window (of " << windowCount << ")" << std::endl;
+        }
+    }
+
+    if (!matchedWindow) {
+        std::cerr << "Could not find any window for PID: " << pid << std::endl;
     }
 
     CFRelease(windows);
@@ -226,6 +239,8 @@ static bool resizeWindow(pid_t pid, const std::string& windowTitle, CGPoint posi
     if (err != kAXErrorSuccess) {
         std::cerr << "Failed to raise window. Error: " << err << std::endl;
     }
+
+    std::cout << "Resize complete for PID " << pid << std::endl;
 
     // Cleanup
     CFRelease(positionValue);

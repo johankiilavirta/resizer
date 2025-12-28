@@ -251,9 +251,11 @@ void splitLastTwoWindows() {
     queryServerAndUpdateHistory();
 
     auto windows = windowHistory.getLastTwo();
+
+    // If only 1 window known, resize it to fullscreen instead
     if (windows.size() < 2) {
-        std::cerr << "Need at least 2 windows in history for split screen" << std::endl;
-        std::cerr << "History size: " << windowHistory.size() << std::endl;
+        std::cout << "Only 1 window known - resizing to fullscreen instead" << std::endl;
+        resizeCurrentFullscreen();  // Reuse the working fullscreen logic
         return;
     }
 
