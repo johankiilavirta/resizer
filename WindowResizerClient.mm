@@ -53,6 +53,13 @@ public:
 // Global window history
 WindowHistory windowHistory;
 
+// Undo history - stores window states before each resize operation
+std::deque<std::vector<WindowState>> undoHistory;
+const size_t maxUndoHistory = 20;
+
+// Track last resized windows (for hide feature)
+std::vector<WindowInfo> lastResizedWindows;
+
 // ===============================
 // Terminal Settings for Raw Mode
 // ===============================
@@ -189,9 +196,30 @@ WindowInfo queryServerAndUpdateHistory() {
 // ===============================
 // Window Resizing Actions
 // ===============================
+// Helper to save window state before resizing
+void saveStateForUndo(const std::vector<WindowInfo>& windows) {
+    std::vector<WindowState> states;
+    for (const auto& win : windows) {
+        WindowState state;
+        if (getWindowState(win.pid, win.windowTitle, state)) {
+            states.push_back(state);
+        }
+    }
+    if (!states.empty()) {
+        undoHistory.push_front(states);
+        if (undoHistory.size() > maxUndoHistory) {
+            undoHistory.pop_back();
+        }
+    }
+}
+
 void resizeCurrentLeft() {
     WindowInfo info = queryServerAndUpdateHistory();
     if (info.pid > 0) {
+        // Save state for undo
+        saveStateForUndo({info});
+        lastResizedWindows = {info};
+
         resizeWindowLeft(info.pid, info.windowTitle);
     }
 }
@@ -199,6 +227,10 @@ void resizeCurrentLeft() {
 void resizeCurrentRight() {
     WindowInfo info = queryServerAndUpdateHistory();
     if (info.pid > 0) {
+        // Save state for undo
+        saveStateForUndo({info});
+        lastResizedWindows = {info};
+
         resizeWindowRight(info.pid, info.windowTitle);
     }
 }
@@ -206,6 +238,10 @@ void resizeCurrentRight() {
 void resizeCurrentFullscreen() {
     WindowInfo info = queryServerAndUpdateHistory();
     if (info.pid > 0) {
+        // Save state for undo
+        saveStateForUndo({info});
+        lastResizedWindows = {info};
+
         resizeWindowFullscreen(info.pid, info.windowTitle);
     }
 }
@@ -225,9 +261,59 @@ void splitLastTwoWindows() {
               << " (left) and " << windows[1].appName << " - " << windows[1].windowTitle
               << " (right)" << std::endl;
 
+    // Save states for undo (both windows)
+    saveStateForUndo(windows);
+    lastResizedWindows = windows;
+
     // Current window -> left, Previous window -> right (with titles for matching)
     resizeWindowLeft(windows[0].pid, windows[0].windowTitle);
     resizeWindowRight(windows[1].pid, windows[1].windowTitle);
+}
+
+void hideLastResizedWindows() {
+    if (lastResizedWindows.empty()) {
+        std::cerr << "No windows to hide - resize a window first" << std::endl;
+        return;
+    }
+
+    // Save current state BEFORE hiding (so undo can restore position + unminimize)
+    saveStateForUndo(lastResizedWindows);
+
+    std::cout << "Hiding " << lastResizedWindows.size() << " window(s)..." << std::endl;
+    for (const auto& win : lastResizedWindows) {
+        hideWindow(win.pid, win.windowTitle);
+    }
+}
+
+void undoLastResize() {
+    if (undoHistory.empty()) {
+        std::cerr << "Nothing to undo" << std::endl;
+        return;
+    }
+
+    // Get the states we're about to restore TO
+    auto statesToRestore = undoHistory.front();
+    undoHistory.pop_front();
+
+    // Save CURRENT state of those windows BEFORE restoring (so undo can be undone)
+    std::vector<WindowState> currentStates;
+    for (const auto& state : statesToRestore) {
+        WindowState current;
+        if (getWindowState(state.pid, state.windowTitle, current)) {
+            currentStates.push_back(current);
+        }
+    }
+
+    // Push current states to undo history (so next undo reverses this undo)
+    if (!currentStates.empty()) {
+        undoHistory.push_front(currentStates);
+    }
+
+    // Now restore to the saved states
+    std::cout << "Undoing (press Ctrl+Cmd+/ again to redo)..." << std::endl;
+    for (const auto& state : statesToRestore) {
+        restoreWindow(state);
+    }
 }
 
 // ===============================
@@ -252,7 +338,7 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
     bool cmd = (flags & kCGEventFlagMaskCommand) != 0;
 
     if (ctrl && cmd) {
-        // Arrow keycodes: Left=123, Right=124, Down=125, Up=126, Enter=36
+        // Arrow keycodes: Left=123, Right=124, Down=125, Up=126, Enter=36, /=44
         switch (keycode) {
             case 123: // Left arrow
                 std::cout << "\n[Ctrl+Cmd+Left] Resizing window to LEFT half..." << std::endl;
@@ -269,9 +355,19 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
                 splitLastTwoWindows();
                 break;
 
+            case 125: // Down arrow
+                std::cout << "\n[Ctrl+Cmd+Down] Hiding last resized window(s)..." << std::endl;
+                hideLastResizedWindows();
+                break;
+
             case 36: // Enter/Return key
                 std::cout << "\n[Ctrl+Cmd+Enter] Resizing window to FULLSCREEN..." << std::endl;
                 resizeCurrentFullscreen();
+                break;
+
+            case 44: // / key
+                std::cout << "\n[Ctrl+Cmd+/] Undoing last resize..." << std::endl;
+                undoLastResize();
                 break;
 
             default:
@@ -295,7 +391,9 @@ int main() {
         std::cout << "  Ctrl+Cmd+Left  : Resize current window to LEFT 50%" << std::endl;
         std::cout << "  Ctrl+Cmd+Right : Resize current window to RIGHT 50%" << std::endl;
         std::cout << "  Ctrl+Cmd+Up    : Split last 2 windows side-by-side" << std::endl;
+        std::cout << "  Ctrl+Cmd+Down  : Hide last resized window(s)" << std::endl;
         std::cout << "  Ctrl+Cmd+Enter : Resize current window to FULLSCREEN" << std::endl;
+        std::cout << "  Ctrl+Cmd+/     : UNDO last resize (restore original position)" << std::endl;
         std::cout << std::endl;
         std::cout << "Make sure Server6 is running on port 12345!" << std::endl;
         std::cout << "Press Ctrl+C to quit." << std::endl;

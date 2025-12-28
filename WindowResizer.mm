@@ -69,6 +69,99 @@ AXUIElementRef getWindowForPID(pid_t pid, const std::string& windowTitle) {
     return matchedWindow;
 }
 
+// Get current window state (position and size)
+bool getWindowState(pid_t pid, const std::string& windowTitle, WindowState& outState) {
+    AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
+    if (!windowRef) {
+        return false;
+    }
+
+    outState.pid = pid;
+    outState.windowTitle = windowTitle;
+
+    // Get current position
+    AXValueRef positionRef = nullptr;
+    AXError err = AXUIElementCopyAttributeValue(windowRef, kAXPositionAttribute, (CFTypeRef*)&positionRef);
+    if (err == kAXErrorSuccess && positionRef) {
+        AXValueGetValue(positionRef, (AXValueType)kAXValueCGPointType, &outState.position);
+        CFRelease(positionRef);
+    } else {
+        outState.position = {0, 0};
+    }
+
+    // Get current size
+    AXValueRef sizeRef = nullptr;
+    err = AXUIElementCopyAttributeValue(windowRef, kAXSizeAttribute, (CFTypeRef*)&sizeRef);
+    if (err == kAXErrorSuccess && sizeRef) {
+        AXValueGetValue(sizeRef, (AXValueType)kAXValueCGSizeType, &outState.size);
+        CFRelease(sizeRef);
+    } else {
+        outState.size = {800, 600};
+    }
+
+    CFRelease(windowRef);
+    return true;
+}
+
+// Hide/minimize a window
+bool hideWindow(pid_t pid, const std::string& windowTitle) {
+    AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
+    if (!windowRef) {
+        std::cerr << "Could not find window to hide" << std::endl;
+        return false;
+    }
+
+    AXError err = AXUIElementSetAttributeValue(windowRef, kAXMinimizedAttribute, kCFBooleanTrue);
+    CFRelease(windowRef);
+
+    if (err != kAXErrorSuccess) {
+        std::cerr << "Failed to minimize window. Error: " << err << std::endl;
+        return false;
+    }
+
+    std::cout << "Window minimized: " << windowTitle << std::endl;
+    return true;
+}
+
+// Restore a window to a specific position and size
+bool restoreWindow(const WindowState& state) {
+    AXUIElementRef windowRef = getWindowForPID(state.pid, state.windowTitle);
+    if (!windowRef) {
+        std::cerr << "Could not find window to restore" << std::endl;
+        return false;
+    }
+
+    AXError err;
+
+    // Unminimize if needed
+    CFBooleanRef isMinimizedRef = nullptr;
+    err = AXUIElementCopyAttributeValue(windowRef, kAXMinimizedAttribute, (CFTypeRef*)&isMinimizedRef);
+    if (err == kAXErrorSuccess && isMinimizedRef == kCFBooleanTrue) {
+        AXUIElementSetAttributeValue(windowRef, kAXMinimizedAttribute, kCFBooleanFalse);
+    }
+    if (isMinimizedRef) CFRelease(isMinimizedRef);
+
+    // Restore position
+    AXValueRef positionValue = AXValueCreate((AXValueType)kAXValueCGPointType, &state.position);
+    err = AXUIElementSetAttributeValue(windowRef, kAXPositionAttribute, positionValue);
+    CFRelease(positionValue);
+
+    // Restore size
+    AXValueRef sizeValue = AXValueCreate((AXValueType)kAXValueCGSizeType, &state.size);
+    err = AXUIElementSetAttributeValue(windowRef, kAXSizeAttribute, sizeValue);
+    CFRelease(sizeValue);
+
+    // Bring to front
+    AXUIElementPerformAction(windowRef, kAXRaiseAction);
+
+    CFRelease(windowRef);
+
+    std::cout << "Window restored: " << state.windowTitle
+              << " to (" << state.position.x << ", " << state.position.y
+              << ") size " << state.size.width << "x" << state.size.height << std::endl;
+    return true;
+}
+
 // Helper function to resize a window to specified position and size
 static bool resizeWindow(pid_t pid, const std::string& windowTitle, CGPoint position, CGSize size) {
     if (pid <= 0) {
