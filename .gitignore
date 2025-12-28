@@ -1,0 +1,20 @@
+# Compiled binaries
+FocusAppListenerServer4
+FocusAppListenerServer5
+FocusAppListenerServer6
+FocusAppListenerClient4
+FocusAppListenerClient5
+Resizer
+Resizer2
+
+# macOS
+.DS_Store
+*.dSYM/
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.swp
+*~
