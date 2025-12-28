@@ -271,16 +271,24 @@ void splitLastTwoWindows() {
 }
 
 void hideLastResizedWindows() {
-    if (lastResizedWindows.empty()) {
-        std::cerr << "No windows to hide - resize a window first" << std::endl;
-        return;
+    std::vector<WindowInfo> windowsToHide = lastResizedWindows;
+
+    // If no windows have been resized yet, hide the current focused window
+    if (windowsToHide.empty()) {
+        WindowInfo info = queryServerAndUpdateHistory();
+        if (info.pid <= 0) {
+            std::cerr << "No window to hide" << std::endl;
+            return;
+        }
+        windowsToHide = {info};
     }
 
     // Save current state BEFORE hiding (so undo can restore position + unminimize)
-    saveStateForUndo(lastResizedWindows);
+    saveStateForUndo(windowsToHide);
+    lastResizedWindows = windowsToHide;
 
-    std::cout << "Hiding " << lastResizedWindows.size() << " window(s)..." << std::endl;
-    for (const auto& win : lastResizedWindows) {
+    std::cout << "Hiding " << windowsToHide.size() << " window(s)..." << std::endl;
+    for (const auto& win : windowsToHide) {
         hideWindow(win.pid, win.windowTitle);
     }
 }

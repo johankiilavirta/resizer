@@ -69,7 +69,7 @@ AXUIElementRef getWindowForPID(pid_t pid, const std::string& windowTitle) {
     return matchedWindow;
 }
 
-// Get current window state (position and size)
+// Get current window state (position, size, and minimized status)
 bool getWindowState(pid_t pid, const std::string& windowTitle, WindowState& outState) {
     AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
     if (!windowRef) {
@@ -78,10 +78,19 @@ bool getWindowState(pid_t pid, const std::string& windowTitle, WindowState& outS
 
     outState.pid = pid;
     outState.windowTitle = windowTitle;
+    outState.isMinimized = false;
+
+    // Get minimized status
+    CFBooleanRef isMinimizedRef = nullptr;
+    AXError err = AXUIElementCopyAttributeValue(windowRef, kAXMinimizedAttribute, (CFTypeRef*)&isMinimizedRef);
+    if (err == kAXErrorSuccess && isMinimizedRef) {
+        outState.isMinimized = (isMinimizedRef == kCFBooleanTrue);
+        CFRelease(isMinimizedRef);
+    }
 
     // Get current position
     AXValueRef positionRef = nullptr;
-    AXError err = AXUIElementCopyAttributeValue(windowRef, kAXPositionAttribute, (CFTypeRef*)&positionRef);
+    err = AXUIElementCopyAttributeValue(windowRef, kAXPositionAttribute, (CFTypeRef*)&positionRef);
     if (err == kAXErrorSuccess && positionRef) {
         AXValueGetValue(positionRef, (AXValueType)kAXValueCGPointType, &outState.position);
         CFRelease(positionRef);
@@ -123,7 +132,7 @@ bool hideWindow(pid_t pid, const std::string& windowTitle) {
     return true;
 }
 
-// Restore a window to a specific position and size
+// Restore a window to a specific position, size, and minimized state
 bool restoreWindow(const WindowState& state) {
     AXUIElementRef windowRef = getWindowForPID(state.pid, state.windowTitle);
     if (!windowRef) {
@@ -133,7 +142,15 @@ bool restoreWindow(const WindowState& state) {
 
     AXError err;
 
-    // Unminimize if needed
+    // If the saved state was minimized, minimize the window
+    if (state.isMinimized) {
+        err = AXUIElementSetAttributeValue(windowRef, kAXMinimizedAttribute, kCFBooleanTrue);
+        CFRelease(windowRef);
+        std::cout << "Window minimized: " << state.windowTitle << std::endl;
+        return true;
+    }
+
+    // Otherwise, unminimize if currently minimized
     CFBooleanRef isMinimizedRef = nullptr;
     err = AXUIElementCopyAttributeValue(windowRef, kAXMinimizedAttribute, (CFTypeRef*)&isMinimizedRef);
     if (err == kAXErrorSuccess && isMinimizedRef == kCFBooleanTrue) {
