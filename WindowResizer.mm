@@ -3,8 +3,8 @@
 #include <iostream>
 #include "WindowResizer.h"
 
-// Get the focused window for a given PID
-AXUIElementRef getWindowForPID(pid_t pid) {
+// Get the focused window for a given PID, optionally matching by title
+AXUIElementRef getWindowForPID(pid_t pid, const std::string& windowTitle) {
     AXUIElementRef appRef = AXUIElementCreateApplication(pid);
     if (!appRef) {
         std::cerr << "Failed to create AXUIElement for PID: " << pid << std::endl;
@@ -29,23 +29,54 @@ AXUIElementRef getWindowForPID(pid_t pid) {
         return nullptr;
     }
 
-    // Get the first window (typically the frontmost)
-    AXUIElementRef windowRef = (AXUIElementRef)CFArrayGetValueAtIndex(windows, 0);
-    CFRetain(windowRef);
+    CFIndex windowCount = CFArrayGetCount(windows);
+    AXUIElementRef matchedWindow = nullptr;
+
+    // If we have a window title to match, search for it
+    if (!windowTitle.empty()) {
+        for (CFIndex i = 0; i < windowCount; i++) {
+            AXUIElementRef windowRef = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
+
+            CFStringRef titleRef = nullptr;
+            err = AXUIElementCopyAttributeValue(windowRef, kAXTitleAttribute, (CFTypeRef*)&titleRef);
+
+            if (err == kAXErrorSuccess && titleRef) {
+                char titleBuffer[512];
+                if (CFStringGetCString(titleRef, titleBuffer, sizeof(titleBuffer), kCFStringEncodingUTF8)) {
+                    std::string currentTitle(titleBuffer);
+                    if (currentTitle == windowTitle) {
+                        matchedWindow = windowRef;
+                        CFRetain(matchedWindow);
+                        CFRelease(titleRef);
+                        std::cout << "Matched window by title: " << windowTitle << std::endl;
+                        break;
+                    }
+                }
+                CFRelease(titleRef);
+            }
+        }
+    }
+
+    // If no match found by title, use the first window
+    if (!matchedWindow && windowCount > 0) {
+        matchedWindow = (AXUIElementRef)CFArrayGetValueAtIndex(windows, 0);
+        CFRetain(matchedWindow);
+    }
+
     CFRelease(windows);
     CFRelease(appRef);
 
-    return windowRef;
+    return matchedWindow;
 }
 
 // Helper function to resize a window to specified position and size
-static bool resizeWindow(pid_t pid, CGPoint position, CGSize size) {
+static bool resizeWindow(pid_t pid, const std::string& windowTitle, CGPoint position, CGSize size) {
     if (pid <= 0) {
         std::cerr << "Invalid PID: " << pid << std::endl;
         return false;
     }
 
-    AXUIElementRef windowRef = getWindowForPID(pid);
+    AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
     if (!windowRef) {
         return false;
     }
@@ -95,7 +126,7 @@ static bool resizeWindow(pid_t pid, CGPoint position, CGSize size) {
 }
 
 // Resize window to left half of visible screen
-bool resizeWindowLeft(pid_t pid) {
+bool resizeWindowLeft(pid_t pid, const std::string& windowTitle) {
     @autoreleasepool {
         // Get visible screen area (excludes menu bar and Dock)
         NSRect visibleFrame = [[NSScreen mainScreen] visibleFrame];
@@ -118,12 +149,12 @@ bool resizeWindowLeft(pid_t pid) {
         std::cout << "Resizing to LEFT: x=" << x << ", y=" << y
                   << ", width=" << width << ", height=" << height << std::endl;
 
-        return resizeWindow(pid, position, size);
+        return resizeWindow(pid, windowTitle, position, size);
     }
 }
 
 // Resize window to right half of visible screen
-bool resizeWindowRight(pid_t pid) {
+bool resizeWindowRight(pid_t pid, const std::string& windowTitle) {
     @autoreleasepool {
         // Get visible screen area (excludes menu bar and Dock)
         NSRect visibleFrame = [[NSScreen mainScreen] visibleFrame];
@@ -142,12 +173,12 @@ bool resizeWindowRight(pid_t pid) {
         std::cout << "Resizing to RIGHT: x=" << x << ", y=" << y
                   << ", width=" << width << ", height=" << height << std::endl;
 
-        return resizeWindow(pid, position, size);
+        return resizeWindow(pid, windowTitle, position, size);
     }
 }
 
 // Resize window to full visible screen (keeps Dock visible)
-bool resizeWindowFullscreen(pid_t pid) {
+bool resizeWindowFullscreen(pid_t pid, const std::string& windowTitle) {
     @autoreleasepool {
         // Get visible screen area (excludes menu bar and Dock)
         NSRect visibleFrame = [[NSScreen mainScreen] visibleFrame];
@@ -166,6 +197,6 @@ bool resizeWindowFullscreen(pid_t pid) {
         std::cout << "Resizing to FULLSCREEN: x=" << x << ", y=" << y
                   << ", width=" << width << ", height=" << height << std::endl;
 
-        return resizeWindow(pid, position, size);
+        return resizeWindow(pid, windowTitle, position, size);
     }
 }

@@ -192,21 +192,21 @@ WindowInfo queryServerAndUpdateHistory() {
 void resizeCurrentLeft() {
     WindowInfo info = queryServerAndUpdateHistory();
     if (info.pid > 0) {
-        resizeWindowLeft(info.pid);
+        resizeWindowLeft(info.pid, info.windowTitle);
     }
 }
 
 void resizeCurrentRight() {
     WindowInfo info = queryServerAndUpdateHistory();
     if (info.pid > 0) {
-        resizeWindowRight(info.pid);
+        resizeWindowRight(info.pid, info.windowTitle);
     }
 }
 
 void resizeCurrentFullscreen() {
     WindowInfo info = queryServerAndUpdateHistory();
     if (info.pid > 0) {
-        resizeWindowFullscreen(info.pid);
+        resizeWindowFullscreen(info.pid, info.windowTitle);
     }
 }
 
@@ -221,12 +221,13 @@ void splitLastTwoWindows() {
         return;
     }
 
-    std::cout << "Splitting: " << windows[0].appName << " (left) and "
-              << windows[1].appName << " (right)" << std::endl;
+    std::cout << "Splitting: " << windows[0].appName << " - " << windows[0].windowTitle
+              << " (left) and " << windows[1].appName << " - " << windows[1].windowTitle
+              << " (right)" << std::endl;
 
-    // Current window -> left, Previous window -> right
-    resizeWindowLeft(windows[0].pid);
-    resizeWindowRight(windows[1].pid);
+    // Current window -> left, Previous window -> right (with titles for matching)
+    resizeWindowLeft(windows[0].pid, windows[0].windowTitle);
+    resizeWindowRight(windows[1].pid, windows[1].windowTitle);
 }
 
 // ===============================
