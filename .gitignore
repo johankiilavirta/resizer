@@ -6,6 +6,7 @@ FocusAppListenerClient4
 FocusAppListenerClient5
 Resizer
 Resizer2
+WindowResizerClient
 
 # macOS
 .DS_Store
