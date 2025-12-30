@@ -1,0 +1,133 @@
+import SwiftUI
+
+struct KeybindingSettingsView: View {
+    @ObservedObject var configManager = KeybindingConfigManager.shared
+    @State private var showingResetConfirmation = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            headerView
+
+            Divider()
+                .opacity(0.5)
+
+            // Keybindings list
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(KeybindingAction.allCases, id: \.self) { action in
+                        KeybindingRow(action: action, configManager: configManager)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+
+            Divider()
+                .opacity(0.5)
+
+            // Footer with reset button
+            footerView
+        }
+        .frame(width: 340, height: 380)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .confirmationDialog(
+            "Reset all keybindings to defaults?",
+            isPresented: $showingResetConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Reset to Defaults", role: .destructive) {
+                configManager.resetToDefaults()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var headerView: some View {
+        HStack {
+            Image(systemName: "rectangle.split.2x1")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.tint)
+
+            Text("Window Resizer")
+                .font(.system(size: 15, weight: .semibold))
+
+            Spacer()
+
+            Text("Keybindings")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var footerView: some View {
+        HStack {
+            Button(action: {
+                showingResetConfirmation = true
+            }) {
+                Label("Reset", systemImage: "arrow.counterclockwise")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Text("Click to change")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+}
+
+struct KeybindingRow: View {
+    let action: KeybindingAction
+    @ObservedObject var configManager: KeybindingConfigManager
+    @State private var isRecording = false
+
+    private var binding: Binding<Keybinding> {
+        Binding(
+            get: { configManager.binding(for: action) },
+            set: { configManager.setBinding($0, for: action) }
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: action.icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+
+            Text(action.displayName)
+                .font(.system(size: 13, weight: .medium))
+
+            Spacer()
+
+            KeybindingButton(
+                keybinding: binding,
+                isRecording: $isRecording
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isRecording ? Color.accentColor.opacity(0.1) : Color.clear)
+        )
+        .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Preview
+
+struct KeybindingSettingsView_Previews: PreviewProvider {
+    static var previews: some View {
+        KeybindingSettingsView()
+            .preferredColorScheme(.dark)
+    }
+}
