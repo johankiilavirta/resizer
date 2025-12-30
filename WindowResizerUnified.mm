@@ -458,72 +458,16 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
 }
 
 // ===============================
-// Helper to format keybinding for display
-// ===============================
-std::string formatKeybinding(const std::string& action) {
-    auto it = keybindings.find(action);
-    if (it == keybindings.end()) return "Not set";
-
-    const auto& binding = it->second;
-    std::string result;
-
-    if (binding.modifiers & kCGEventFlagMaskControl) result += "Ctrl+";
-    if (binding.modifiers & kCGEventFlagMaskCommand) result += "Cmd+";
-    if (binding.modifiers & kCGEventFlagMaskAlternate) result += "Opt+";
-    if (binding.modifiers & kCGEventFlagMaskShift) result += "Shift+";
-
-    switch (binding.keycode) {
-        case 123: result += "Left"; break;
-        case 124: result += "Right"; break;
-        case 125: result += "Down"; break;
-        case 126: result += "Up"; break;
-        case 36: result += "Enter"; break;
-        case 44: result += "/"; break;
-        case 49: result += "Space"; break;
-        default: result += "Key" + std::to_string(binding.keycode); break;
-    }
-
-    return result;
-}
-
-// ===============================
-// App Delegate with Menu Bar
+// App Delegate (runs in background)
 // ===============================
 @interface AppDelegate : NSObject <NSApplicationDelegate>
-@property (strong) NSStatusItem *statusItem;
 @end
 
 @implementation AppDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    // Set up menu bar icon
-    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-    self.statusItem.button.image = [NSImage imageWithSystemSymbolName:@"rectangle.split.2x1"
-                                                     accessibilityDescription:@"WindowResizer"];
-
-    // Create menu
-    NSMenu *menu = [[NSMenu alloc] init];
-
-    // Header
-    NSMenuItem *header = [[NSMenuItem alloc] initWithTitle:@"Window Resizer" action:nil keyEquivalent:@""];
-    [header setEnabled:NO];
-    [menu addItem:header];
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    // Keybinding display
-    [menu addItemWithTitle:[NSString stringWithFormat:@"Left Half:  %s", formatKeybinding("resizeLeft").c_str()] action:nil keyEquivalent:@""];
-    [menu addItemWithTitle:[NSString stringWithFormat:@"Right Half:  %s", formatKeybinding("resizeRight").c_str()] action:nil keyEquivalent:@""];
-    [menu addItemWithTitle:[NSString stringWithFormat:@"Split:  %s", formatKeybinding("split").c_str()] action:nil keyEquivalent:@""];
-    [menu addItemWithTitle:[NSString stringWithFormat:@"Fullscreen:  %s", formatKeybinding("fullscreen").c_str()] action:nil keyEquivalent:@""];
-    [menu addItemWithTitle:[NSString stringWithFormat:@"Hide:  %s", formatKeybinding("hide").c_str()] action:nil keyEquivalent:@""];
-    [menu addItemWithTitle:[NSString stringWithFormat:@"Undo:  %s", formatKeybinding("undo").c_str()] action:nil keyEquivalent:@""];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-    [menu addItemWithTitle:@"Settings..." action:@selector(openSettings:) keyEquivalent:@","];
-    [menu addItem:[NSMenuItem separatorItem]];
-    [menu addItemWithTitle:@"Quit" action:@selector(quit:) keyEquivalent:@"q"];
-
-    self.statusItem.menu = menu;
+    // No menu bar icon - WindowResizerSettings.app provides the UI
+    // This app runs invisibly in the background
 
     // Initialize focus tracker
     g_focusTracker = [[FocusTracker alloc] init];
@@ -582,35 +526,6 @@ std::string formatKeybinding(const std::string& action) {
         updateWindowInfo(pid);
         setupObserverForApp(pid);
     }
-}
-
-- (void)openSettings:(id)sender {
-    // Try to open the settings app
-    NSString *settingsPath = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
-    settingsPath = [settingsPath stringByAppendingPathComponent:@"WindowResizerSettings.app"];
-
-    if ([[NSFileManager defaultManager] fileExistsAtPath:settingsPath]) {
-        [[NSWorkspace sharedWorkspace] openApplicationAtURL:[NSURL fileURLWithPath:settingsPath]
-                                              configuration:[NSWorkspaceOpenConfiguration configuration]
-                                          completionHandler:nil];
-    } else {
-        // Try alternate location
-        NSString *altPath = @"/Applications/WindowResizerSettings.app";
-        if ([[NSFileManager defaultManager] fileExistsAtPath:altPath]) {
-            [[NSWorkspace sharedWorkspace] openApplicationAtURL:[NSURL fileURLWithPath:altPath]
-                                                  configuration:[NSWorkspaceOpenConfiguration configuration]
-                                              completionHandler:nil];
-        } else {
-            NSAlert *alert = [[NSAlert alloc] init];
-            alert.messageText = @"Settings App Not Found";
-            alert.informativeText = @"WindowResizerSettings.app not found. Run build.sh to build it.";
-            [alert runModal];
-        }
-    }
-}
-
-- (void)quit:(id)sender {
-    [NSApp terminate:nil];
 }
 
 @end

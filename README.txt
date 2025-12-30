@@ -8,15 +8,18 @@ A single menu bar app for resizing and managing windows with keyboard shortcuts.
 QUICK START
 -----------
 1. Build:    ./build.sh
-2. Run:      open WindowResizer.app
-3. Look for the rectangle icon in your menu bar
+2. Run both apps:
+   open WindowResizer.app
+   open WindowResizerSettings.app
+3. Click the rectangle icon in your menu bar for the settings panel
 
 
 START ON LOGIN
 --------------
-System Settings > General > Login Items > click "+" > add WindowResizer.app
-
-That's it! No launch agents or scripts needed.
+Add BOTH apps to Login Items:
+  System Settings > General > Login Items > click "+"
+  - Add WindowResizer.app (runs in background, handles keyboard shortcuts)
+  - Add WindowResizerSettings.app (menu bar icon with settings panel)
 
 
 KEYBOARD SHORTCUTS (default)
@@ -58,7 +61,8 @@ Go to: System Settings > Privacy & Security > Accessibility > Enable WindowResiz
 
 FILES
 -----
-WindowResizerUnified.mm  - Main app source (server + client + menu bar)
+WindowResizerUnified.mm  - Main app (background, keyboard handling)
+WindowResizerSettings/   - Settings app source (SwiftUI menu bar panel)
 WindowResizer.mm         - Window resizing library
 WindowResizer.h          - Library header
 build.sh                 - Build script
