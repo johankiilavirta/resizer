@@ -8,18 +8,15 @@ A single menu bar app for resizing and managing windows with keyboard shortcuts.
 QUICK START
 -----------
 1. Build:    ./build.sh
-2. Run both apps:
-   open WindowResizer.app
-   open WindowResizerSettings.app
+2. Run:      open WindowResizerSettings.app
 3. Click the rectangle icon in your menu bar for the settings panel
 
 
 START ON LOGIN
 --------------
-Add BOTH apps to Login Items:
-  System Settings > General > Login Items > click "+"
-  - Add WindowResizer.app (runs in background, handles keyboard shortcuts)
-  - Add WindowResizerSettings.app (menu bar icon with settings panel)
+System Settings > General > Login Items > click "+" > add WindowResizerSettings.app
+
+That's it! The settings app automatically launches the background service.
 
 
 KEYBOARD SHORTCUTS (default)
