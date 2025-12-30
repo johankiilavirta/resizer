@@ -13,9 +13,8 @@ FocusAppListener.mm              - Server that tracks window focus events
 WindowResizerClient.mm           - Client with keyboard controls for window resizing
 WindowResizer.mm                 - Window resizing library implementation
 WindowResizer.h                  - Window resizing library header
-com.windowresizer.server.plist   - Launch agent for server (FocusAppListener)
-com.windowresizer.client.plist   - Launch agent for client (WindowResizerClient)
-com.windowresizer.toolbar.plist  - Launch agent for toolbar (WindowResizerSettings)
+install.sh                       - Install script for auto-start on login
+uninstall.sh                     - Uninstall script
 README.txt                       - This file
 
 
@@ -49,21 +48,13 @@ FEATURES
 
 START ON LOGIN (AUTOMATIC STARTUP)
 -----------------------------------
-1. Copy all plist files to LaunchAgents:
-   cp com.windowresizer.*.plist ~/Library/LaunchAgents/
+Install (run from this directory):
+   chmod +x install.sh && ./install.sh
 
-2. Replace __INSTALL_PATH__ with your actual path in all files:
-   sed -i '' "s|__INSTALL_PATH__|$(pwd)|g" ~/Library/LaunchAgents/com.windowresizer.*.plist
+Uninstall:
+   chmod +x uninstall.sh && ./uninstall.sh
 
-3. Load all launch agents:
-   launchctl load ~/Library/LaunchAgents/com.windowresizer.server.plist
-   launchctl load ~/Library/LaunchAgents/com.windowresizer.client.plist
-   launchctl load ~/Library/LaunchAgents/com.windowresizer.toolbar.plist
-
-To stop auto-start:
-   launchctl unload ~/Library/LaunchAgents/com.windowresizer.*.plist
-
-To check status:
+Check status:
    launchctl list | grep windowresizer
 
 
