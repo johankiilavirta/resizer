@@ -4,12 +4,204 @@
 #include <string>
 #include <deque>
 #include <vector>
+#include <map>
+#include <fstream>
+#include <sstream>
 #include <termios.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <cstring>
+#include <pwd.h>
+#include <fcntl.h>
+#include <dispatch/dispatch.h>
 #include "WindowResizer.h"
+
+// Global config path for file watcher
+std::string g_configPath;
+
+// ===============================
+// Keybinding Configuration
+// ===============================
+struct KeybindingConfig {
+    int keycode;
+    CGEventFlags modifiers;
+};
+
+std::map<std::string, KeybindingConfig> keybindings;
+
+// Default keybindings
+void loadDefaultKeybindings() {
+    keybindings["resizeLeft"] = {123, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};   // Left arrow
+    keybindings["resizeRight"] = {124, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};  // Right arrow
+    keybindings["split"] = {126, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};        // Up arrow
+    keybindings["hide"] = {125, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};         // Down arrow
+    keybindings["fullscreen"] = {36, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};    // Enter
+    keybindings["undo"] = {44, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};          // /
+}
+
+// Parse modifiers from JSON array
+CGEventFlags parseModifiers(const std::string& modifiersStr) {
+    CGEventFlags flags = 0;
+    if (modifiersStr.find("control") != std::string::npos) {
+        flags |= kCGEventFlagMaskControl;
+    }
+    if (modifiersStr.find("command") != std::string::npos) {
+        flags |= kCGEventFlagMaskCommand;
+    }
+    if (modifiersStr.find("option") != std::string::npos) {
+        flags |= kCGEventFlagMaskAlternate;
+    }
+    if (modifiersStr.find("shift") != std::string::npos) {
+        flags |= kCGEventFlagMaskShift;
+    }
+    return flags;
+}
+
+// Simple JSON parsing for keybinding config
+void parseKeybindingFromJSON(const std::string& json, const std::string& actionName) {
+    // Find the action block
+    std::string searchFor = "\"" + actionName + "\"";
+    size_t pos = json.find(searchFor);
+    if (pos == std::string::npos) return;
+
+    // Find keycode
+    size_t keycodePos = json.find("\"keycode\"", pos);
+    if (keycodePos == std::string::npos || keycodePos > pos + 200) return;
+
+    size_t colonPos = json.find(":", keycodePos);
+    if (colonPos == std::string::npos) return;
+
+    size_t numStart = json.find_first_of("0123456789", colonPos);
+    if (numStart == std::string::npos) return;
+
+    size_t numEnd = json.find_first_not_of("0123456789", numStart);
+    if (numEnd == std::string::npos) numEnd = json.length();
+
+    int keycode = std::stoi(json.substr(numStart, numEnd - numStart));
+
+    // Find modifiers array
+    size_t modPos = json.find("\"modifiers\"", pos);
+    if (modPos == std::string::npos || modPos > pos + 200) return;
+
+    size_t arrayStart = json.find("[", modPos);
+    size_t arrayEnd = json.find("]", arrayStart);
+    if (arrayStart == std::string::npos || arrayEnd == std::string::npos) return;
+
+    std::string modifiersStr = json.substr(arrayStart, arrayEnd - arrayStart + 1);
+    CGEventFlags modifiers = parseModifiers(modifiersStr);
+
+    keybindings[actionName] = {keycode, modifiers};
+}
+
+// Load keybindings from config file
+void loadKeybindingsFromConfig(bool isReload = false) {
+    loadDefaultKeybindings();
+
+    // Get home directory
+    const char* homeDir = getenv("HOME");
+    if (!homeDir) {
+        struct passwd* pw = getpwuid(getuid());
+        if (pw) homeDir = pw->pw_dir;
+    }
+    if (!homeDir) {
+        std::cout << "Using default keybindings (could not find home directory)" << std::endl;
+        return;
+    }
+
+    g_configPath = std::string(homeDir) + "/.config/windowresizer/config.json";
+    std::ifstream file(g_configPath);
+
+    if (!file.is_open()) {
+        if (!isReload) {
+            std::cout << "Using default keybindings (no config file at " << g_configPath << ")" << std::endl;
+        }
+        return;
+    }
+
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    std::string json = buffer.str();
+    file.close();
+
+    // Parse each action
+    parseKeybindingFromJSON(json, "resizeLeft");
+    parseKeybindingFromJSON(json, "resizeRight");
+    parseKeybindingFromJSON(json, "split");
+    parseKeybindingFromJSON(json, "hide");
+    parseKeybindingFromJSON(json, "fullscreen");
+    parseKeybindingFromJSON(json, "undo");
+
+    if (isReload) {
+        std::cout << "\n[Config] Reloaded keybindings from " << g_configPath << std::endl;
+    } else {
+        std::cout << "Loaded keybindings from " << g_configPath << std::endl;
+    }
+}
+
+// ===============================
+// File Watcher for Config Changes
+// ===============================
+dispatch_source_t g_configWatcher = nullptr;
+
+void setupConfigFileWatcher() {
+    if (g_configPath.empty()) return;
+
+    // Open the config file (or directory) for monitoring
+    int fd = open(g_configPath.c_str(), O_EVTONLY);
+    if (fd < 0) {
+        // Config file doesn't exist yet, watch the directory instead
+        std::string configDir = g_configPath.substr(0, g_configPath.rfind('/'));
+        fd = open(configDir.c_str(), O_EVTONLY);
+        if (fd < 0) {
+            std::cerr << "Could not set up config file watcher" << std::endl;
+            return;
+        }
+    }
+
+    // Create dispatch source for file changes
+    dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+    g_configWatcher = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND,
+        queue);
+
+    if (!g_configWatcher) {
+        close(fd);
+        std::cerr << "Could not create config file watcher" << std::endl;
+        return;
+    }
+
+    // Set up event handler
+    dispatch_source_set_event_handler(g_configWatcher, ^{
+        // Small delay to ensure file is fully written
+        usleep(100000); // 100ms
+        loadKeybindingsFromConfig(true);
+    });
+
+    // Clean up on cancel
+    dispatch_source_set_cancel_handler(g_configWatcher, ^{
+        close(fd);
+    });
+
+    dispatch_resume(g_configWatcher);
+    std::cout << "Watching config file for changes..." << std::endl;
+}
+
+// Check if a key event matches a keybinding
+bool matchesKeybinding(int keycode, CGEventFlags flags, const std::string& action) {
+    auto it = keybindings.find(action);
+    if (it == keybindings.end()) return false;
+
+    const auto& binding = it->second;
+    if (keycode != binding.keycode) return false;
+
+    // Check required modifiers are present
+    CGEventFlags required = binding.modifiers;
+    CGEventFlags mask = kCGEventFlagMaskControl | kCGEventFlagMaskCommand |
+                        kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
+
+    return (flags & mask) == required;
+}
 
 // ===============================
 // Window History for Split Screen
@@ -343,49 +535,61 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
     CGEventFlags flags = CGEventGetFlags(event);
     int keycode = (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
 
-    // Check for Ctrl+Cmd modifier combination
-    bool ctrl = (flags & kCGEventFlagMaskControl) != 0;
-    bool cmd = (flags & kCGEventFlagMaskCommand) != 0;
-
-    if (ctrl && cmd) {
-        // Arrow keycodes: Left=123, Right=124, Down=125, Up=126, Enter=36, /=44
-        switch (keycode) {
-            case 123: // Left arrow
-                std::cout << "\n[Ctrl+Cmd+Left] Resizing window to LEFT half..." << std::endl;
-                resizeCurrentLeft();
-                break;
-
-            case 124: // Right arrow
-                std::cout << "\n[Ctrl+Cmd+Right] Resizing window to RIGHT half..." << std::endl;
-                resizeCurrentRight();
-                break;
-
-            case 126: // Up arrow
-                std::cout << "\n[Ctrl+Cmd+Up] Splitting last two windows..." << std::endl;
-                splitLastTwoWindows();
-                break;
-
-            case 125: // Down arrow
-                std::cout << "\n[Ctrl+Cmd+Down] Hiding last resized window(s)..." << std::endl;
-                hideLastResizedWindows();
-                break;
-
-            case 36: // Enter/Return key
-                std::cout << "\n[Ctrl+Cmd+Enter] Resizing window to FULLSCREEN..." << std::endl;
-                resizeCurrentFullscreen();
-                break;
-
-            case 44: // / key
-                std::cout << "\n[Ctrl+Cmd+/] Undoing last resize..." << std::endl;
-                undoLastResize();
-                break;
-
-            default:
-                break;
-        }
+    // Check configurable keybindings
+    if (matchesKeybinding(keycode, flags, "resizeLeft")) {
+        std::cout << "\n[Resize Left] Resizing window to LEFT half..." << std::endl;
+        resizeCurrentLeft();
+    }
+    else if (matchesKeybinding(keycode, flags, "resizeRight")) {
+        std::cout << "\n[Resize Right] Resizing window to RIGHT half..." << std::endl;
+        resizeCurrentRight();
+    }
+    else if (matchesKeybinding(keycode, flags, "split")) {
+        std::cout << "\n[Split] Splitting last two windows..." << std::endl;
+        splitLastTwoWindows();
+    }
+    else if (matchesKeybinding(keycode, flags, "hide")) {
+        std::cout << "\n[Hide] Hiding last resized window(s)..." << std::endl;
+        hideLastResizedWindows();
+    }
+    else if (matchesKeybinding(keycode, flags, "fullscreen")) {
+        std::cout << "\n[Fullscreen] Resizing window to FULLSCREEN..." << std::endl;
+        resizeCurrentFullscreen();
+    }
+    else if (matchesKeybinding(keycode, flags, "undo")) {
+        std::cout << "\n[Undo] Undoing last resize..." << std::endl;
+        undoLastResize();
     }
 
     return event;
+}
+
+// Helper to format keybinding for display
+std::string formatKeybinding(const std::string& action) {
+    auto it = keybindings.find(action);
+    if (it == keybindings.end()) return "Not set";
+
+    const auto& binding = it->second;
+    std::string result;
+
+    if (binding.modifiers & kCGEventFlagMaskControl) result += "Ctrl+";
+    if (binding.modifiers & kCGEventFlagMaskCommand) result += "Cmd+";
+    if (binding.modifiers & kCGEventFlagMaskAlternate) result += "Opt+";
+    if (binding.modifiers & kCGEventFlagMaskShift) result += "Shift+";
+
+    // Key name
+    switch (binding.keycode) {
+        case 123: result += "Left"; break;
+        case 124: result += "Right"; break;
+        case 125: result += "Down"; break;
+        case 126: result += "Up"; break;
+        case 36: result += "Enter"; break;
+        case 44: result += "/"; break;
+        case 49: result += "Space"; break;
+        default: result += "Key" + std::to_string(binding.keycode); break;
+    }
+
+    return result;
 }
 
 // ===============================
@@ -393,19 +597,26 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
 // ===============================
 int main() {
     @autoreleasepool {
+        // Load keybindings from config file
+        loadKeybindingsFromConfig();
+
+        // Set up file watcher for live config reloading
+        setupConfigFileWatcher();
+
         std::cout << "========================================================" << std::endl;
         std::cout << "Window Resizer Client - Keyboard-Driven Window Manager" << std::endl;
         std::cout << "========================================================" << std::endl;
         std::cout << std::endl;
         std::cout << "Keyboard shortcuts:" << std::endl;
-        std::cout << "  Ctrl+Cmd+Left  : Resize current window to LEFT 50%" << std::endl;
-        std::cout << "  Ctrl+Cmd+Right : Resize current window to RIGHT 50%" << std::endl;
-        std::cout << "  Ctrl+Cmd+Up    : Split last 2 windows side-by-side" << std::endl;
-        std::cout << "  Ctrl+Cmd+Down  : Hide last resized window(s)" << std::endl;
-        std::cout << "  Ctrl+Cmd+Enter : Resize current window to FULLSCREEN" << std::endl;
-        std::cout << "  Ctrl+Cmd+/     : UNDO last resize (restore original position)" << std::endl;
+        std::cout << "  " << formatKeybinding("resizeLeft") << " : Resize current window to LEFT 50%" << std::endl;
+        std::cout << "  " << formatKeybinding("resizeRight") << " : Resize current window to RIGHT 50%" << std::endl;
+        std::cout << "  " << formatKeybinding("split") << " : Split last 2 windows side-by-side" << std::endl;
+        std::cout << "  " << formatKeybinding("hide") << " : Hide last resized window(s)" << std::endl;
+        std::cout << "  " << formatKeybinding("fullscreen") << " : Resize current window to FULLSCREEN" << std::endl;
+        std::cout << "  " << formatKeybinding("undo") << " : UNDO last resize (restore original position)" << std::endl;
         std::cout << std::endl;
-        std::cout << "Make sure Server6 is running on port 12345!" << std::endl;
+        std::cout << "Config: ~/.config/windowresizer/config.json" << std::endl;
+        std::cout << "Make sure FocusAppListener is running on port 12345!" << std::endl;
         std::cout << "Press Ctrl+C to quit." << std::endl;
         std::cout << "========================================================" << std::endl;
         std::cout << std::endl;

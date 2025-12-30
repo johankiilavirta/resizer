@@ -8,6 +8,10 @@ FocusAppListener
 Resizer
 Resizer2
 WindowResizerClient
+WindowResizer
+
+# App bundles (build artifacts)
+*.app/
 
 # macOS
 .DS_Store
