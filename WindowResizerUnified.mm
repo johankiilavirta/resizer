@@ -1,724 +1,486 @@
-// WindowResizerUnified.mm - Single unified app combining server + client + menu bar
+// WindowResizerUnified.mm - background service: global hotkeys, focus tracking, window actions.
+//
+// Threading: everything (event tap, focus notifications, config reloads, window
+// actions) runs on the main thread, so the shared state below needs no locking.
+// The event tap callback only decides whether a key is a hotkey and queues the
+// action, so it always returns quickly.
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
-#include <iostream>
-#include <string>
+#import <CoreServices/CoreServices.h>
 #include <deque>
 #include <vector>
 #include <map>
 #include <set>
-#include <fstream>
-#include <sstream>
-#include <pwd.h>
-#include <fcntl.h>
-#include <dispatch/dispatch.h>
-#include <atomic>
+#include <string>
+#include <unistd.h>
 #include "WindowResizer.h"
 
-// ===============================
-// Global State (replaces TCP server)
-// ===============================
-@interface FocusTracker : NSObject
-@property (nonatomic, assign) pid_t currentPID;
-@property (nonatomic, strong) NSString *currentAppName;
-@property (nonatomic, strong) NSString *currentWindowTitle;
-@property (nonatomic, assign) CGWindowID currentWindowID;
-@end
+static NSString *const kServiceBundleID = @"com.windowresizer.app";
+static NSString *const kSettingsBundleID = @"com.windowresizer.settings";
+static NSString *const kFinderBundleID = @"com.apple.finder";
 
-@implementation FocusTracker
-@end
-
-FocusTracker *g_focusTracker = nil;
-AXObserverRef g_currentObserver = NULL;
-pid_t g_currentObservedPID = 0;
+// Posted by the settings app while it records a new shortcut.
+static NSString *const kRecordingStartedNotification = @"com.windowresizer.recordingStarted";
+static NSString *const kRecordingStoppedNotification = @"com.windowresizer.recordingStopped";
 
 // ===============================
-// Keybinding Configuration
+// Actions & keybindings
 // ===============================
-std::string g_configPath;
+enum class Action { None, ResizeLeft, ResizeRight, Split, Hide, Fullscreen, Undo };
 
-struct KeybindingConfig {
+struct Keybinding {
     int keycode;
     CGEventFlags modifiers;
 };
 
-std::map<std::string, KeybindingConfig> keybindings;
-
-void loadDefaultKeybindings() {
-    keybindings["resizeLeft"] = {123, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};
-    keybindings["resizeRight"] = {124, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};
-    keybindings["split"] = {126, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};
-    keybindings["hide"] = {125, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};
-    keybindings["fullscreen"] = {36, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};
-    keybindings["undo"] = {44, kCGEventFlagMaskControl | kCGEventFlagMaskCommand};
-}
-
-CGEventFlags parseModifiers(const std::string& modifiersStr) {
-    CGEventFlags flags = 0;
-    if (modifiersStr.find("control") != std::string::npos) flags |= kCGEventFlagMaskControl;
-    if (modifiersStr.find("command") != std::string::npos) flags |= kCGEventFlagMaskCommand;
-    if (modifiersStr.find("option") != std::string::npos) flags |= kCGEventFlagMaskAlternate;
-    if (modifiersStr.find("shift") != std::string::npos) flags |= kCGEventFlagMaskShift;
-    return flags;
-}
-
-void parseKeybindingFromJSON(const std::string& json, const std::string& actionName) {
-    std::string searchFor = "\"" + actionName + "\"";
-    size_t pos = json.find(searchFor);
-    if (pos == std::string::npos) return;
-
-    size_t keycodePos = json.find("\"keycode\"", pos);
-    if (keycodePos == std::string::npos || keycodePos > pos + 200) return;
-
-    size_t colonPos = json.find(":", keycodePos);
-    if (colonPos == std::string::npos) return;
-
-    size_t numStart = json.find_first_of("0123456789", colonPos);
-    if (numStart == std::string::npos) return;
-
-    size_t numEnd = json.find_first_not_of("0123456789", numStart);
-    if (numEnd == std::string::npos) numEnd = json.length();
-
-    int keycode = std::stoi(json.substr(numStart, numEnd - numStart));
-
-    size_t modPos = json.find("\"modifiers\"", pos);
-    if (modPos == std::string::npos || modPos > pos + 200) return;
-
-    size_t arrayStart = json.find("[", modPos);
-    size_t arrayEnd = json.find("]", arrayStart);
-    if (arrayStart == std::string::npos || arrayEnd == std::string::npos) return;
-
-    std::string modifiersStr = json.substr(arrayStart, arrayEnd - arrayStart + 1);
-    CGEventFlags modifiers = parseModifiers(modifiersStr);
-
-    keybindings[actionName] = {keycode, modifiers};
-}
-
-void loadKeybindingsFromConfig(bool isReload = false) {
-    loadDefaultKeybindings();
-
-    const char* homeDir = getenv("HOME");
-    if (!homeDir) {
-        struct passwd* pw = getpwuid(getuid());
-        if (pw) homeDir = pw->pw_dir;
-    }
-    if (!homeDir) return;
-
-    g_configPath = std::string(homeDir) + "/.config/windowresizer/config.json";
-    std::ifstream file(g_configPath);
-
-    if (!file.is_open()) return;
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string json = buffer.str();
-    file.close();
-
-    parseKeybindingFromJSON(json, "resizeLeft");
-    parseKeybindingFromJSON(json, "resizeRight");
-    parseKeybindingFromJSON(json, "split");
-    parseKeybindingFromJSON(json, "hide");
-    parseKeybindingFromJSON(json, "fullscreen");
-    parseKeybindingFromJSON(json, "undo");
-
-    if (isReload) {
-        NSLog(@"[Config] Reloaded keybindings");
-    }
-}
-
-// Config file watcher
-dispatch_source_t g_configWatcher = nullptr;
-
-void setupConfigFileWatcher() {
-    if (g_configPath.empty()) return;
-
-    int fd = open(g_configPath.c_str(), O_EVTONLY);
-    if (fd < 0) {
-        std::string configDir = g_configPath.substr(0, g_configPath.rfind('/'));
-        fd = open(configDir.c_str(), O_EVTONLY);
-        if (fd < 0) return;
-    }
-
-    dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
-    g_configWatcher = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
-        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND,
-        queue);
-
-    if (!g_configWatcher) {
-        close(fd);
-        return;
-    }
-
-    dispatch_source_set_event_handler(g_configWatcher, ^{
-        usleep(100000);
-        loadKeybindingsFromConfig(true);
-    });
-
-    dispatch_source_set_cancel_handler(g_configWatcher, ^{
-        close(fd);
-    });
-
-    dispatch_resume(g_configWatcher);
-}
-
-bool matchesKeybinding(int keycode, CGEventFlags flags, const std::string& action) {
-    auto it = keybindings.find(action);
-    if (it == keybindings.end()) return false;
-
-    const auto& binding = it->second;
-    if (keycode != binding.keycode) return false;
-
-    CGEventFlags required = binding.modifiers;
-    CGEventFlags mask = kCGEventFlagMaskControl | kCGEventFlagMaskCommand |
-                        kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
-
-    return (flags & mask) == required;
-}
-
-// ===============================
-// Window History
-// ===============================
-struct WindowInfo {
-    pid_t pid;
-    std::string appName;
-    std::string windowTitle;
-    uint32_t windowID;
+static const std::vector<std::pair<std::string, Action>> kActionNames = {
+    {"resizeLeft", Action::ResizeLeft},
+    {"resizeRight", Action::ResizeRight},
+    {"split", Action::Split},
+    {"hide", Action::Hide},
+    {"fullscreen", Action::Fullscreen},
+    {"undo", Action::Undo},
 };
 
-class WindowHistory {
-private:
-    std::deque<WindowInfo> history;
-    const size_t maxSize = 10;
+static const CGEventFlags kModifierMask =
+    kCGEventFlagMaskControl | kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
 
-public:
-    void addWindow(const WindowInfo& info) {
-        if (!history.empty() && history.front().pid == info.pid &&
-            history.front().windowID == info.windowID) {
+static std::map<Action, Keybinding> g_keybindings;
+
+static std::map<Action, Keybinding> defaultKeybindings() {
+    const CGEventFlags mods = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
+    return {
+        {Action::ResizeLeft, {123, mods}},   // Left arrow
+        {Action::ResizeRight, {124, mods}},  // Right arrow
+        {Action::Split, {126, mods}},        // Up arrow
+        {Action::Hide, {125, mods}},         // Down arrow
+        {Action::Fullscreen, {36, mods}},    // Return
+        {Action::Undo, {44, mods}},          // /
+    };
+}
+
+static NSString *configDirectory() {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".config/windowresizer"];
+}
+
+static NSString *configPath() {
+    return [configDirectory() stringByAppendingPathComponent:@"config.json"];
+}
+
+static void loadKeybindings() {
+    std::map<Action, Keybinding> bindings = defaultKeybindings();
+
+    NSData *data = [NSData dataWithContentsOfFile:configPath()];
+    if (data) {
+        NSError *error = nil;
+        id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+        if (![root isKindOfClass:[NSDictionary class]]) {
+            NSLog(@"[Config] Ignoring unreadable config (%@), using defaults", error.localizedDescription);
+        } else {
+            // The settings app writes {"keybindings": {...}}; also accept the
+            // bindings at the top level, as older READMEs showed.
+            NSDictionary *dict = root;
+            if ([dict[@"keybindings"] isKindOfClass:[NSDictionary class]]) dict = dict[@"keybindings"];
+
+            for (const auto& entry : kActionNames) {
+                NSDictionary *b = dict[@(entry.first.c_str())];
+                if (![b isKindOfClass:[NSDictionary class]]) continue;
+                NSNumber *keycode = b[@"keycode"];
+                NSArray *mods = b[@"modifiers"];
+                if (![keycode isKindOfClass:[NSNumber class]] || ![mods isKindOfClass:[NSArray class]]) continue;
+
+                CGEventFlags flags = 0;
+                for (id m in mods) {
+                    if (![m isKindOfClass:[NSString class]]) continue;
+                    NSString *mod = [m lowercaseString];
+                    if ([mod isEqualToString:@"control"] || [mod isEqualToString:@"ctrl"]) flags |= kCGEventFlagMaskControl;
+                    else if ([mod isEqualToString:@"command"] || [mod isEqualToString:@"cmd"]) flags |= kCGEventFlagMaskCommand;
+                    else if ([mod isEqualToString:@"option"] || [mod isEqualToString:@"alt"]) flags |= kCGEventFlagMaskAlternate;
+                    else if ([mod isEqualToString:@"shift"]) flags |= kCGEventFlagMaskShift;
+                }
+                bindings[entry.second] = {keycode.intValue, flags};
+            }
+        }
+    }
+
+    g_keybindings = bindings;
+    for (const auto& entry : kActionNames) {
+        const Keybinding& kb = g_keybindings[entry.second];
+        NSLog(@"[Config] %s -> keycode=%d modifiers=0x%llx", entry.first.c_str(), kb.keycode,
+              (unsigned long long)kb.modifiers);
+    }
+}
+
+static Action matchAction(int keycode, CGEventFlags flags) {
+    for (const auto& entry : g_keybindings) {
+        if (entry.second.keycode == keycode && (flags & kModifierMask) == entry.second.modifiers) {
+            return entry.first;
+        }
+    }
+    return Action::None;
+}
+
+// Watch the config *directory* with FSEvents so in-place writes, atomic
+// replaces (rename over the file) and first-time creation are all picked up.
+static FSEventStreamRef g_configStream = nullptr;
+
+static void configChanged(ConstFSEventStreamRef, void *, size_t count, void *paths,
+                          const FSEventStreamEventFlags[], const FSEventStreamEventId[]) {
+    NSArray *changed = (__bridge NSArray *)paths;
+    for (NSString *path in changed) {
+        if ([path.lastPathComponent isEqualToString:@"config.json"]) {
+            NSLog(@"[Config] Change detected, reloading");
+            loadKeybindings();
             return;
         }
-        history.push_front(info);
-        if (history.size() > maxSize) {
-            history.pop_back();
-        }
-    }
-
-    std::vector<WindowInfo> getLastTwo() {
-        std::vector<WindowInfo> result;
-        for (size_t i = 0; i < std::min((size_t)2, history.size()); i++) {
-            result.push_back(history[i]);
-        }
-        return result;
-    }
-
-    size_t size() const { return history.size(); }
-};
-
-WindowHistory windowHistory;
-std::deque<std::vector<WindowState>> undoHistory;
-const size_t maxUndoHistory = 20;
-std::vector<WindowInfo> lastResizedWindows;
-WindowInfo lastLeftWindow;
-WindowInfo lastRightWindow;
-WindowInfo lastFullscreenWindow;
-bool lastHideWasFullscreen = false;
-
-// ===============================
-// Focus Tracking (from FocusAppListener)
-// ===============================
-void updateWindowInfo(pid_t pid) {
-    @autoreleasepool {
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        NSString *appName = app ? app.localizedName : @"Unknown";
-        NSString *windowTitle = @"Untitled";
-        CGWindowID windowID = 0;
-
-        CFArrayRef windowListRef = CGWindowListCopyWindowInfo(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-            kCGNullWindowID
-        );
-
-        if (windowListRef) {
-            NSArray *windowList = (__bridge NSArray *)windowListRef;
-            for (NSDictionary *windowInfo in windowList) {
-                NSNumber *windowPID = windowInfo[(id)kCGWindowOwnerPID];
-                NSNumber *layer = windowInfo[(id)kCGWindowLayer];
-
-                if ([windowPID intValue] == pid && [layer intValue] == 0) {
-                    NSString *title = windowInfo[(id)kCGWindowName];
-                    NSNumber *winID = windowInfo[(id)kCGWindowNumber];
-
-                    if (title && title.length > 0) {
-                        windowTitle = title;
-                    }
-                    if (winID) {
-                        windowID = [winID unsignedIntValue];
-                    }
-                    break;
-                }
-            }
-            CFRelease(windowListRef);
-        }
-
-        // Update global focus tracker
-        g_focusTracker.currentPID = pid;
-        g_focusTracker.currentAppName = appName;
-        g_focusTracker.currentWindowTitle = windowTitle;
-        g_focusTracker.currentWindowID = windowID;
-
-        // Also update history
-        WindowInfo info;
-        info.pid = pid;
-        info.appName = [appName UTF8String];
-        info.windowTitle = [windowTitle UTF8String];
-        info.windowID = windowID;
-        windowHistory.addWindow(info);
     }
 }
 
-void windowFocusChanged(AXObserverRef observer, AXUIElementRef element,
-                        CFStringRef notification, void *refcon) {
-    @autoreleasepool {
+static void startConfigWatcher() {
+    [[NSFileManager defaultManager] createDirectoryAtPath:configDirectory()
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    NSArray *paths = @[configDirectory()];
+    g_configStream = FSEventStreamCreate(kCFAllocatorDefault, configChanged, nullptr,
+                                         (__bridge CFArrayRef)paths, kFSEventStreamEventIdSinceNow, 0.2,
+                                         kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes);
+    if (!g_configStream) {
+        NSLog(@"[Config] Could not watch %@", configDirectory());
+        return;
+    }
+    FSEventStreamSetDispatchQueue(g_configStream, dispatch_get_main_queue());
+    FSEventStreamStart(g_configStream);
+}
+
+// ===============================
+// Window tracking (main thread only)
+// ===============================
+static const size_t kMaxRecentWindows = 10;
+static const size_t kMaxUndo = 20;
+
+static std::deque<Window> g_recentWindows;           // most recently focused first, no duplicates
+static std::deque<std::vector<WindowState>> g_undo;  // most recent first
+static std::vector<Window> g_lastSplit;              // {left, right} from the last split
+static std::vector<WindowState> g_lastHide;          // what the last hide hid, for split to bring back
+
+static bool isOwnApp(pid_t pid) {
+    if (pid == getpid()) return true;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    return app && [app.bundleIdentifier isEqualToString:kSettingsBundleID];
+}
+
+static bool isFinder(pid_t pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    return app && [app.bundleIdentifier isEqualToString:kFinderBundleID];
+}
+
+static void noteFocusedWindow(const Window& w) {
+    if (!w || isOwnApp(w.pid)) return;
+    for (auto it = g_recentWindows.begin(); it != g_recentWindows.end(); ++it) {
+        if (*it == w) { g_recentWindows.erase(it); break; }
+    }
+    g_recentWindows.push_front(w);
+    if (g_recentWindows.size() > kMaxRecentWindows) g_recentWindows.pop_back();
+}
+
+static void pruneRecentWindows() {
+    for (auto it = g_recentWindows.begin(); it != g_recentWindows.end();) {
+        it = isWindowAlive(*it) ? it + 1 : g_recentWindows.erase(it);
+    }
+}
+
+// Asked live at the moment of the hotkey, not taken from tracked state.
+static Window currentWindow() {
+    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    if (!front || isOwnApp(front.processIdentifier)) return Window();
+    return focusedWindowOfApp(front.processIdentifier);
+}
+
+static AXObserverRef g_observer = nullptr;
+
+static void focusedWindowChanged(AXObserverRef, AXUIElementRef element, CFStringRef, void *) {
+    // For this notification the element is the newly focused window itself.
+    Window w = windowFromElement(element);
+    if (!w) {
         pid_t pid = 0;
-        AXUIElementGetPid(element, &pid);
-        if (pid > 0) {
-            updateWindowInfo(pid);
-        }
+        if (AXUIElementGetPid(element, &pid) == kAXErrorSuccess) w = focusedWindowOfApp(pid);
     }
+    noteFocusedWindow(w);
 }
 
-void setupObserverForApp(pid_t pid) {
-    if (g_currentObserver != NULL) {
-        CFRunLoopRemoveSource(CFRunLoopGetCurrent(),
-                             AXObserverGetRunLoopSource(g_currentObserver),
-                             kCFRunLoopDefaultMode);
-        CFRelease(g_currentObserver);
-        g_currentObserver = NULL;
+static void observeApp(pid_t pid) {
+    if (g_observer) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(g_observer), kCFRunLoopDefaultMode);
+        CFRelease(g_observer);
+        g_observer = nullptr;
     }
 
-    g_currentObservedPID = pid;
+    AXObserverRef observer = nullptr;
+    if (AXObserverCreate(pid, focusedWindowChanged, &observer) != kAXErrorSuccess) return;
 
-    AXObserverRef observer = NULL;
-    AXError error = AXObserverCreate(pid, windowFocusChanged, &observer);
-    if (error != kAXErrorSuccess) return;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXError err = AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification, nullptr);
+    CFRelease(app);
 
-    AXUIElementRef appElement = AXUIElementCreateApplication(pid);
-    error = AXObserverAddNotification(observer, appElement,
-                                     kAXFocusedWindowChangedNotification, NULL);
-
-    if (error == kAXErrorSuccess) {
-        CFRunLoopAddSource(CFRunLoopGetCurrent(),
-                          AXObserverGetRunLoopSource(observer),
-                          kCFRunLoopDefaultMode);
-        g_currentObserver = observer;
-    } else {
+    if (err != kAXErrorSuccess) {
         CFRelease(observer);
+        return;
     }
-
-    CFRelease(appElement);
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopDefaultMode);
+    g_observer = observer;
 }
 
 // ===============================
-// Window Actions
+// Window actions (main thread only)
 // ===============================
-WindowInfo getCurrentWindow() {
-    WindowInfo info;
-    info.pid = g_focusTracker.currentPID;
-    info.appName = [g_focusTracker.currentAppName UTF8String] ?: "";
-    info.windowTitle = [g_focusTracker.currentWindowTitle UTF8String] ?: "";
-    info.windowID = g_focusTracker.currentWindowID;
-    return info;
-}
-
-void saveStateForUndo(const std::vector<WindowInfo>& windows) {
+static void pushUndo(const std::vector<Window>& windows) {
     std::vector<WindowState> states;
-    for (const auto& win : windows) {
-        WindowState state;
-        if (getWindowState(win.pid, win.windowTitle, state)) {
-            states.push_back(state);
-        }
+    for (const auto& w : windows) {
+        WindowState s;
+        if (getWindowState(w, s)) states.push_back(s);
     }
-    if (!states.empty()) {
-        undoHistory.push_front(states);
-        if (undoHistory.size() > maxUndoHistory) {
-            undoHistory.pop_back();
-        }
-    }
+    if (states.empty()) return;
+    g_undo.push_front(states);
+    if (g_undo.size() > kMaxUndo) g_undo.pop_back();
 }
 
-void resizeCurrentLeft() {
-    WindowInfo info = getCurrentWindow();
-    if (info.pid > 0) {
-        saveStateForUndo({info});
-        lastResizedWindows = {info};
-        resizeWindowLeft(info.pid, info.windowTitle);
-    }
+static void place(Placement p) {
+    Window w = currentWindow();
+    if (!w) return;
+    pushUndo({w});
+    placeWindow(w, p);
 }
 
-void resizeCurrentRight() {
-    WindowInfo info = getCurrentWindow();
-    if (info.pid > 0) {
-        saveStateForUndo({info});
-        lastResizedWindows = {info};
-        resizeWindowRight(info.pid, info.windowTitle);
+// If the last action was a hide and those apps are still hidden, bring the
+// windows back exactly where they were. Returns true if it did.
+static bool restoreLastHide() {
+    std::vector<WindowState> hidden;
+    hidden.swap(g_lastHide);
+
+    bool anyStillHidden = false;
+    std::vector<Window> windows;
+    for (const auto& s : hidden) {
+        if (!isWindowAlive(s.window)) continue;
+        windows.push_back(s.window);
+        if (isAppHidden(s.window.pid)) anyStillHidden = true;
     }
+    if (!anyStillHidden) return false;
+
+    pushUndo(windows);
+    for (const auto& w : windows) unhideApp(w.pid);
+    usleep(100000);  // let the apps finish unhiding before moving their windows
+
+    for (const auto& s : hidden) {
+        if (!isWindowAlive(s.window)) continue;
+        setWindowFrame(s.window, s.frame);
+        raiseWindow(s.window);
+    }
+    return true;
 }
 
-void resizeCurrentFullscreen() {
-    WindowInfo info = getCurrentWindow();
-    if (info.pid > 0) {
-        saveStateForUndo({info});
-        lastResizedWindows = {info};
-        resizeWindowFullscreen(info.pid, info.windowTitle);
-    }
-}
+static void split() {
+    if (restoreLastHide()) return;
 
-void splitLastTwoWindows() {
-    // If last hide was a fullscreen window, restore it to fullscreen
-    if (lastHideWasFullscreen && lastFullscreenWindow.pid > 0) {
-        @autoreleasepool {
-            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:lastFullscreenWindow.pid];
-            if (app && app.isHidden) {
-                [app unhide];
-                usleep(100000); // 100ms
-                saveStateForUndo({lastFullscreenWindow});
-                resizeWindowFullscreen(lastFullscreenWindow.pid, lastFullscreenWindow.windowTitle);
-                lastHideWasFullscreen = false;
-                return;
-            }
-        }
-    }
+    Window current = currentWindow();
+    noteFocusedWindow(current);
+    pruneRecentWindows();
 
-    // If we have saved left/right windows and any are hidden, restore them
-    if (lastLeftWindow.pid > 0 && lastRightWindow.pid > 0) {
-        @autoreleasepool {
-            NSRunningApplication *leftApp = [NSRunningApplication runningApplicationWithProcessIdentifier:lastLeftWindow.pid];
-            NSRunningApplication *rightApp = [NSRunningApplication runningApplicationWithProcessIdentifier:lastRightWindow.pid];
-
-            bool leftHidden = leftApp && leftApp.isHidden;
-            bool rightHidden = rightApp && rightApp.isHidden;
-
-            if (leftHidden || rightHidden) {
-                // Unhide both apps first
-                if (leftHidden) [leftApp unhide];
-                if (rightHidden) [rightApp unhide];
-
-                // Wait for unhide to complete
-                usleep(100000); // 100ms
-
-                // Restore to their original sides (with delay between)
-                saveStateForUndo({lastLeftWindow, lastRightWindow});
-                resizeWindowLeft(lastLeftWindow.pid, lastLeftWindow.windowTitle);
-                usleep(50000); // 50ms between resizes
-                resizeWindowRight(lastRightWindow.pid, lastRightWindow.windowTitle);
-                return;
-            }
-        }
-    }
-
-    // Normal split: get last two focused windows
-    auto windows = windowHistory.getLastTwo();
-
-    if (windows.size() < 2) {
-        resizeCurrentFullscreen();
+    if (g_recentWindows.size() < 2) {
+        place(Placement::Full);
         return;
     }
 
-    // Determine which window is on the left by checking their X positions
-    WindowState state0, state1;
-    bool got0 = getWindowState(windows[0].pid, windows[0].windowTitle, state0);
-    bool got1 = getWindowState(windows[1].pid, windows[1].windowTitle, state1);
+    Window a = g_recentWindows[0];  // the window you're in
+    Window b = g_recentWindows[1];  // the one before it
 
-    WindowInfo leftWin = windows[0];
-    WindowInfo rightWin = windows[1];
-
-    // If we got both positions, sort by X coordinate
-    if (got0 && got1) {
-        if (state0.position.x > state1.position.x) {
-            // Swap - window 1 is actually on the left
-            leftWin = windows[1];
-            rightWin = windows[0];
-        }
+    // Keep whichever window is already further left on the left.
+    CGRect fa, fb;
+    Window left = a, right = b;
+    if (getWindowFrame(a, fa) && getWindowFrame(b, fb) && CGRectGetMidX(fa) > CGRectGetMidX(fb)) {
+        left = b;
+        right = a;
     }
 
-    saveStateForUndo({leftWin, rightWin});
-    lastResizedWindows = {leftWin, rightWin};
-    lastLeftWindow = leftWin;
-    lastRightWindow = rightWin;
-
-    resizeWindowLeft(leftWin.pid, leftWin.windowTitle);
-    usleep(50000); // 50ms between resizes
-    resizeWindowRight(rightWin.pid, rightWin.windowTitle);
+    pushUndo({left, right});
+    unhideApp(b.pid);
+    placeWindow(left, Placement::Left);
+    placeWindow(right, Placement::Right);
+    raiseWindow(a);  // keep the window you were in on top
+    g_lastSplit = {left, right};
 }
 
-void hideLastResizedWindows() {
-    WindowInfo currentWindow = getCurrentWindow();
+static void hide() {
+    Window current = currentWindow();
+    if (!current) return;
 
-    // Check if current window is fullscreen (covering entire screen)
-    WindowState currentState;
-    bool isFullscreen = false;
-    if (currentWindow.pid > 0 && getWindowState(currentWindow.pid, currentWindow.windowTitle, currentState)) {
-        @autoreleasepool {
-            NSRect screenFrame = [[NSScreen mainScreen] frame];
-            NSRect visibleFrame = [[NSScreen mainScreen] visibleFrame];
-
-            // Window is fullscreen if it covers the visible area (or most of it)
-            if (currentState.size.width >= visibleFrame.size.width * 0.95 &&
-                currentState.size.height >= visibleFrame.size.height * 0.95) {
-                isFullscreen = true;
-            }
+    // Hide the split pair only if you're in one of its windows and haven't
+    // since made that window fill the screen; otherwise just the current app.
+    std::vector<Window> targets = {current};
+    bool inPair = false;
+    for (const auto& w : g_lastSplit) inPair = inPair || w == current;
+    if (inPair && !windowFillsScreen(current)) {
+        targets.clear();
+        for (const auto& w : g_lastSplit) {
+            if (isWindowAlive(w)) targets.push_back(w);
         }
     }
 
-    std::vector<WindowInfo> windowsToHide;
-
-    // If current window is fullscreen, just hide it
-    if (isFullscreen && currentWindow.pid > 0) {
-        windowsToHide = {currentWindow};
-        lastFullscreenWindow = currentWindow;
-        lastHideWasFullscreen = true;
-    } else {
-        lastHideWasFullscreen = false;
-        // Otherwise, use the tracked left/right windows
-        if (lastLeftWindow.pid > 0) {
-            windowsToHide.push_back(lastLeftWindow);
-        }
-        if (lastRightWindow.pid > 0 && lastRightWindow.pid != lastLeftWindow.pid) {
-            windowsToHide.push_back(lastRightWindow);
-        }
-
-        // Fallback to lastResizedWindows or current window
-        if (windowsToHide.empty()) {
-            windowsToHide = lastResizedWindows;
-        }
-        if (windowsToHide.empty()) {
-            if (currentWindow.pid <= 0) return;
-            if (currentWindow.appName == "Finder") return;
-            windowsToHide = {currentWindow};
-        }
+    std::vector<Window> toHide;
+    std::set<pid_t> pids;
+    for (const auto& w : targets) {
+        if (isFinder(w.pid) || pids.count(w.pid)) continue;
+        pids.insert(w.pid);
+        toHide.push_back(w);
     }
+    if (toHide.empty()) return;
 
-    saveStateForUndo(windowsToHide);
-
-    // Hide each unique app with small delay between
-    std::set<pid_t> hiddenPIDs;
-    for (const auto& win : windowsToHide) {
-        if (win.appName == "Finder") continue;
-        if (hiddenPIDs.find(win.pid) == hiddenPIDs.end()) {
-            hideWindow(win.pid, win.windowTitle);
-            hiddenPIDs.insert(win.pid);
-            usleep(30000); // 30ms between hides
-        }
+    pushUndo(toHide);
+    std::vector<WindowState> before;
+    for (const auto& w : toHide) {
+        WindowState s;
+        if (getWindowState(w, s)) before.push_back(s);
     }
+    for (const auto& w : toHide) hideApp(w.pid);
+    g_lastHide = before;
 }
 
-void undoLastResize() {
-    if (undoHistory.empty()) return;
+// Real multi-level undo: each press goes one step further back.
+static void undo() {
+    if (g_undo.empty()) return;
+    std::vector<WindowState> states = g_undo.front();
+    g_undo.pop_front();
+    for (const auto& s : states) restoreWindowState(s);
+}
 
-    auto statesToRestore = undoHistory.front();
-    undoHistory.pop_front();
+static void runAction(Action action) {
+    // "Split brings back what hide hid" only applies right after a hide.
+    if (action != Action::Split) g_lastHide.clear();
 
-    std::vector<WindowState> currentStates;
-    for (const auto& state : statesToRestore) {
-        WindowState current;
-        if (getWindowState(state.pid, state.windowTitle, current)) {
-            currentStates.push_back(current);
-        }
-    }
-
-    if (!currentStates.empty()) {
-        undoHistory.push_front(currentStates);
-    }
-
-    for (const auto& state : statesToRestore) {
-        restoreWindow(state);
+    switch (action) {
+        case Action::ResizeLeft: place(Placement::Left); break;
+        case Action::ResizeRight: place(Placement::Right); break;
+        case Action::Fullscreen: place(Placement::Full); break;
+        case Action::Split: split(); break;
+        case Action::Hide: hide(); break;
+        case Action::Undo: undo(); break;
+        case Action::None: break;
     }
 }
 
 // ===============================
-// Keyboard Event Handler
+// Keyboard event tap
 // ===============================
-CFMachPortRef g_eventTap = NULL;
-dispatch_queue_t g_windowQueue = NULL;
-std::atomic<bool> g_operationPending{false};
+static CFMachPortRef g_eventTap = nullptr;
+static CFAbsoluteTime g_pausedUntil = 0;  // hotkeys pass through while the settings app records one
 
-CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef event, void *) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        NSLog(@"Event tap was disabled, re-enabling...");
-        if (g_eventTap) {
-            CGEventTapEnable(g_eventTap, true);
-        }
+        NSLog(@"Event tap was disabled, re-enabling");
+        if (g_eventTap) CGEventTapEnable(g_eventTap, true);
         return event;
     }
-
     if (type != kCGEventKeyDown) return event;
+    if (CFAbsoluteTimeGetCurrent() < g_pausedUntil) return event;
 
-    // Skip if an operation is already pending (debounce rapid key presses)
-    if (g_operationPending.exchange(true)) {
-        return event;
-    }
-
-    CGEventFlags flags = CGEventGetFlags(event);
     int keycode = (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    Action action = matchAction(keycode, CGEventGetFlags(event));
+    if (action == Action::None) return event;
 
-    // Dispatch window operations to a background queue to keep event tap responsive
-    void (^operation)(void) = nil;
-
-    if (matchesKeybinding(keycode, flags, "resizeLeft")) {
-        operation = ^{ resizeCurrentLeft(); };
+    // Holding the keys down shouldn't repeat the action.
+    if (!CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) {
+        dispatch_async(dispatch_get_main_queue(), ^{ runAction(action); });
     }
-    else if (matchesKeybinding(keycode, flags, "resizeRight")) {
-        operation = ^{ resizeCurrentRight(); };
-    }
-    else if (matchesKeybinding(keycode, flags, "split")) {
-        operation = ^{ splitLastTwoWindows(); };
-    }
-    else if (matchesKeybinding(keycode, flags, "hide")) {
-        operation = ^{ hideLastResizedWindows(); };
-    }
-    else if (matchesKeybinding(keycode, flags, "fullscreen")) {
-        operation = ^{ resizeCurrentFullscreen(); };
-    }
-    else if (matchesKeybinding(keycode, flags, "undo")) {
-        operation = ^{ undoLastResize(); };
-    }
-
-    if (operation) {
-        dispatch_async(g_windowQueue, ^{
-            operation();
-            // Small delay before allowing next operation (debounce)
-            usleep(50000); // 50ms
-            g_operationPending = false;
-        });
-    } else {
-        g_operationPending = false;
-    }
-
-    return event;
+    return nullptr;  // swallow the hotkey so the frontmost app doesn't also get it
 }
 
 // ===============================
-// App Delegate (runs in background)
+// App delegate
 // ===============================
 @interface AppDelegate : NSObject <NSApplicationDelegate>
-- (void)setupEventTapWithRetries:(int)retriesLeft delay:(NSTimeInterval)delay;
 @end
 
-@implementation AppDelegate
-
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    // No menu bar icon - WindowResizerSettings.app provides the UI
-    // This app runs invisibly in the background
-
-    // Initialize focus tracker
-    g_focusTracker = [[FocusTracker alloc] init];
-
-    // Create a serial queue for window operations (keeps event tap responsive)
-    g_windowQueue = dispatch_queue_create("com.windowresizer.operations", DISPATCH_QUEUE_SERIAL);
-
-    // Load keybindings
-    loadKeybindingsFromConfig();
-    setupConfigFileWatcher();
-
-    // Set up workspace observer for app switches
-    NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
-    [[workspace notificationCenter] addObserver:self
-                                       selector:@selector(applicationDidActivate:)
-                                           name:NSWorkspaceDidActivateApplicationNotification
-                                         object:nil];
-
-    // Get initial focused window
-    NSRunningApplication *frontApp = [workspace frontmostApplication];
-    if (frontApp) {
-        pid_t pid = frontApp.processIdentifier;
-        updateWindowInfo(pid);
-        setupObserverForApp(pid);
-    }
-
-    // Try to set up keyboard event tap with retries (handles startup timing issues)
-    // Don't prompt here - we'll show a clear error if event tap creation fails
-    [self setupEventTapWithRetries:5 delay:2.0];
+@implementation AppDelegate {
+    BOOL _promptedForAccessibility;
 }
 
-- (void)setupEventTapWithRetries:(int)retriesLeft delay:(NSTimeInterval)delay {
-    CFMachPortRef eventTap = CGEventTapCreate(
-        kCGSessionEventTap,
-        kCGHeadInsertEventTap,
-        kCGEventTapOptionDefault,
-        CGEventMaskBit(kCGEventKeyDown),
-        eventCallback,
-        nullptr
-    );
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
+    loadKeybindings();
+    startConfigWatcher();
 
-    if (!eventTap) {
-        NSLog(@"Failed to create event tap. Retries left: %d", retriesLeft);
+    NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
+    [workspace.notificationCenter addObserver:self
+                                     selector:@selector(applicationDidActivate:)
+                                         name:NSWorkspaceDidActivateApplicationNotification
+                                       object:nil];
 
-        if (retriesLeft > 0) {
-            // Retry after delay - accessibility may not be ready yet at startup
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                          dispatch_get_main_queue(), ^{
-                [self setupEventTapWithRetries:retriesLeft - 1 delay:delay];
-            });
-            return;
+    NSDistributedNotificationCenter *dnc = [NSDistributedNotificationCenter defaultCenter];
+    [dnc addObserver:self selector:@selector(recordingStarted:) name:kRecordingStartedNotification
+              object:nil suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+    [dnc addObserver:self selector:@selector(recordingStopped:) name:kRecordingStoppedNotification
+              object:nil suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+
+    [self waitForAccessibilityThenStart];
+}
+
+// Never quits: the settings app would just relaunch it. Prompts once, then
+// polls until permission is granted and the event tap can be created.
+- (void)waitForAccessibilityThenStart {
+    if (!AXIsProcessTrusted()) {
+        if (!_promptedForAccessibility) {
+            _promptedForAccessibility = YES;
+            NSLog(@"Waiting for Accessibility permission (System Settings > Privacy & Security > Accessibility > WindowResizer)");
+            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
         }
-
-        // All retries exhausted - show clear error
-        NSLog(@"ERROR: Failed to create event tap after all retries!");
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = @"WindowResizer Needs Accessibility Permission";
-        alert.informativeText = @"Please add \"WindowResizer\" (not WindowResizerSettings) to:\n\nSystem Settings → Privacy & Security → Accessibility\n\nThen restart the app.";
-        [alert addButtonWithTitle:@"Open System Settings"];
-        [alert addButtonWithTitle:@"Quit"];
-
-        NSModalResponse response = [alert runModal];
-        if (response == NSAlertFirstButtonReturn) {
-            // Open Accessibility preferences
-            [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
-        }
-        [[NSApplication sharedApplication] terminate:nil];
+        [self performSelector:@selector(waitForAccessibilityThenStart) withObject:nil afterDelay:2.0];
         return;
     }
 
-    // Store globally so we can re-enable if it gets disabled by timeout
-    g_eventTap = eventTap;
-
-    CGEventTapEnable(eventTap, true);
-    CFRunLoopSourceRef runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0);
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
-
-    NSLog(@"WindowResizer started successfully");
-    NSLog(@"Event tap created and listening for keyboard shortcuts");
-
-    // Log loaded keybindings
-    for (const auto& kb : keybindings) {
-        NSLog(@"Keybinding: %s -> keycode=%d, modifiers=%llu",
-              kb.first.c_str(), kb.second.keycode, (unsigned long long)kb.second.modifiers);
+    g_eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                                  CGEventMaskBit(kCGEventKeyDown), eventCallback, nullptr);
+    if (!g_eventTap) {
+        NSLog(@"Could not create event tap yet, retrying");
+        [self performSelector:@selector(waitForAccessibilityThenStart) withObject:nil afterDelay:2.0];
+        return;
     }
+
+    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_eventTap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    CFRelease(source);
+    CGEventTapEnable(g_eventTap, true);
+
+    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    if (front) {
+        noteFocusedWindow(focusedWindowOfApp(front.processIdentifier));
+        observeApp(front.processIdentifier);
+    }
+    NSLog(@"WindowResizer started, listening for shortcuts");
 }
 
 - (void)applicationDidActivate:(NSNotification *)notification {
-    NSDictionary *userInfo = notification.userInfo;
-    NSRunningApplication *app = userInfo[NSWorkspaceApplicationKey];
+    NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
+    if (!app) return;
+    noteFocusedWindow(focusedWindowOfApp(app.processIdentifier));
+    observeApp(app.processIdentifier);
+}
 
-    if (app) {
-        pid_t pid = app.processIdentifier;
-        updateWindowInfo(pid);
-        setupObserverForApp(pid);
-    }
+- (void)recordingStarted:(NSNotification *)notification {
+    // Expires on its own in case the settings app dies mid-recording.
+    g_pausedUntil = CFAbsoluteTimeGetCurrent() + 30.0;
+}
+
+- (void)recordingStopped:(NSNotification *)notification {
+    g_pausedUntil = 0;
 }
 
 @end
 
-// ===============================
-// Main
-// ===============================
-int main(int argc, const char * argv[]) {
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-
         AppDelegate *delegate = [[AppDelegate alloc] init];
-        [app setDelegate:delegate];
-
+        app.delegate = delegate;
         [app run];
     }
     return 0;

@@ -2,37 +2,77 @@
 #define WINDOW_RESIZER_H
 
 #include <ApplicationServices/ApplicationServices.h>
-#include <string>
-#include <vector>
+#include <utility>
 
-// Window state for undo functionality
-struct WindowState {
-    pid_t pid;
-    std::string windowTitle;
-    CGPoint position;
-    CGSize size;
-    bool isHidden;
+// Owning, copyable reference to an AXUIElement. Two refs are equal when they
+// point at the same UI element (CFEqual), which is how windows are identified.
+// Window titles are never used: they change constantly and reading them for
+// other apps needs Screen Recording permission.
+class AXRef {
+public:
+    AXRef() : ref_(nullptr) {}
+    // Takes ownership of an already-retained ref (e.g. from a Copy call).
+    static AXRef adopt(AXUIElementRef r) { AXRef a; a.ref_ = r; return a; }
+    // Retains a borrowed ref.
+    static AXRef retain(AXUIElementRef r) { if (r) CFRetain(r); return adopt(r); }
+
+    AXRef(const AXRef& o) : ref_(o.ref_) { if (ref_) CFRetain(ref_); }
+    AXRef(AXRef&& o) noexcept : ref_(o.ref_) { o.ref_ = nullptr; }
+    AXRef& operator=(AXRef o) { std::swap(ref_, o.ref_); return *this; }
+    ~AXRef() { if (ref_) CFRelease(ref_); }
+
+    AXUIElementRef get() const { return ref_; }
+    explicit operator bool() const { return ref_ != nullptr; }
+    bool operator==(const AXRef& o) const {
+        return ref_ == o.ref_ || (ref_ && o.ref_ && CFEqual(ref_, o.ref_));
+    }
+    bool operator!=(const AXRef& o) const { return !(*this == o); }
+
+private:
+    AXUIElementRef ref_;
 };
 
-// Resize window to left half of visible screen
-bool resizeWindowLeft(pid_t pid, const std::string& windowTitle = "");
+struct Window {
+    AXRef element;
+    pid_t pid = 0;
 
-// Resize window to right half of visible screen
-bool resizeWindowRight(pid_t pid, const std::string& windowTitle = "");
+    explicit operator bool() const { return (bool)element && pid > 0; }
+    bool operator==(const Window& o) const { return element == o.element; }
+    bool operator!=(const Window& o) const { return !(*this == o); }
+};
 
-// Resize window to full visible screen (keeps Dock visible)
-bool resizeWindowFullscreen(pid_t pid, const std::string& windowTitle = "");
+// Saved state for undo / restore-after-hide.
+struct WindowState {
+    Window window;
+    CGRect frame;      // Accessibility coordinates (origin top-left of the primary display)
+    bool appHidden;
+};
 
-// Hide/minimize a window
-bool hideWindow(pid_t pid, const std::string& windowTitle = "");
+enum class Placement { Left, Right, Full };
 
-// Restore a window to a specific position and size
-bool restoreWindow(const WindowState& state);
+// Bound how long any accessibility call may block on an unresponsive app.
+void setAccessibilityTimeout(float seconds);
 
-// Get current window state (position and size)
-bool getWindowState(pid_t pid, const std::string& windowTitle, WindowState& outState);
+// Focused standard window of an app; empty Window if it has none.
+Window focusedWindowOfApp(pid_t pid);
+// Wrap an element if it is a standard window; empty Window otherwise.
+Window windowFromElement(AXUIElementRef element);
 
-// Get the focused window for a given PID, optionally matching by title
-AXUIElementRef getWindowForPID(pid_t pid, const std::string& windowTitle = "");
+bool isWindowAlive(const Window& w);
+bool getWindowFrame(const Window& w, CGRect& out);
+bool setWindowFrame(const Window& w, CGRect frame);
+void raiseWindow(const Window& w);
+
+// Move a window to the left/right half or the whole visible area of the screen it is on.
+bool placeWindow(const Window& w, Placement p);
+// True if the window covers (almost) the whole visible area of its screen.
+bool windowFillsScreen(const Window& w);
+
+bool getWindowState(const Window& w, WindowState& out);
+bool restoreWindowState(const WindowState& s);
+
+bool isAppHidden(pid_t pid);
+bool hideApp(pid_t pid);
+bool unhideApp(pid_t pid);
 
 #endif

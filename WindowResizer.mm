@@ -1,328 +1,258 @@
+// WindowResizer.mm - window geometry and app hide/unhide via the Accessibility API.
+// All functions must be called on the main thread (they use NSScreen / NSRunningApplication).
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
-#include <iostream>
+#include <cmath>
 #include "WindowResizer.h"
 
-// Get the focused window for a given PID, optionally matching by title
-AXUIElementRef getWindowForPID(pid_t pid, const std::string& windowTitle) {
-    AXUIElementRef appRef = AXUIElementCreateApplication(pid);
-    if (!appRef) {
-        std::cerr << "Failed to create AXUIElement for PID: " << pid << std::endl;
-        return nullptr;
-    }
-
-    // Get the windows array
-    CFArrayRef windows = nullptr;
-    AXError err = AXUIElementCopyAttributeValue(appRef, kAXWindowsAttribute, (CFTypeRef*)&windows);
-
-    if (err != kAXErrorSuccess || !windows || CFArrayGetCount(windows) == 0) {
-        // Try focused window as fallback
-        AXUIElementRef focusedWindow = nullptr;
-        err = AXUIElementCopyAttributeValue(appRef, kAXFocusedWindowAttribute, (CFTypeRef*)&focusedWindow);
-        CFRelease(appRef);
-
-        if (err == kAXErrorSuccess && focusedWindow) {
-            return focusedWindow;
-        }
-
-        std::cerr << "No windows found for PID: " << pid << std::endl;
-        return nullptr;
-    }
-
-    CFIndex windowCount = CFArrayGetCount(windows);
-    AXUIElementRef matchedWindow = nullptr;
-
-    // If we have a window title to match, search for it
-    if (!windowTitle.empty()) {
-        for (CFIndex i = 0; i < windowCount; i++) {
-            AXUIElementRef windowRef = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
-
-            CFStringRef titleRef = nullptr;
-            err = AXUIElementCopyAttributeValue(windowRef, kAXTitleAttribute, (CFTypeRef*)&titleRef);
-
-            if (err == kAXErrorSuccess && titleRef) {
-                char titleBuffer[512];
-                if (CFStringGetCString(titleRef, titleBuffer, sizeof(titleBuffer), kCFStringEncodingUTF8)) {
-                    std::string currentTitle(titleBuffer);
-                    if (currentTitle == windowTitle) {
-                        matchedWindow = windowRef;
-                        CFRetain(matchedWindow);
-                        CFRelease(titleRef);
-                        std::cout << "Matched window by title: " << windowTitle << std::endl;
-                        break;
-                    }
-                }
-                CFRelease(titleRef);
-            }
-        }
-    }
-
-    // If no match found by title, try to get the FOCUSED window first
-    if (!matchedWindow) {
-        AXUIElementRef focusedWindow = nullptr;
-        AXError focusErr = AXUIElementCopyAttributeValue(appRef, kAXFocusedWindowAttribute, (CFTypeRef*)&focusedWindow);
-        if (focusErr == kAXErrorSuccess && focusedWindow) {
-            matchedWindow = focusedWindow;
-            std::cout << "No title match, using focused window" << std::endl;
-        } else if (windowCount > 0) {
-            // Last resort: use first window
-            matchedWindow = (AXUIElementRef)CFArrayGetValueAtIndex(windows, 0);
-            CFRetain(matchedWindow);
-            std::cout << "No title match, no focused window, using first window (of " << windowCount << ")" << std::endl;
-        }
-    }
-
-    if (!matchedWindow) {
-        std::cerr << "Could not find any window for PID: " << pid << std::endl;
-    }
-
-    CFRelease(windows);
-    CFRelease(appRef);
-
-    return matchedWindow;
+// ===============================
+// Small AX helpers
+// ===============================
+static bool copyString(AXUIElementRef el, CFStringRef attr, NSString **out) {
+    CFTypeRef value = nullptr;
+    if (AXUIElementCopyAttributeValue(el, attr, &value) != kAXErrorSuccess || !value) return false;
+    if (CFGetTypeID(value) != CFStringGetTypeID()) { CFRelease(value); return false; }
+    *out = (__bridge_transfer NSString *)value;
+    return true;
 }
 
-// Get current window state (position, size, and hidden status)
-bool getWindowState(pid_t pid, const std::string& windowTitle, WindowState& outState) {
-    @autoreleasepool {
-        outState.pid = pid;
-        outState.windowTitle = windowTitle;
-        outState.isHidden = false;
-
-        // Check if app is hidden
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (app) {
-            outState.isHidden = app.isHidden;
-        }
-
-        AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
-        if (!windowRef) {
-            // Even if we can't get window, we have the hidden state
-            outState.position = {0, 0};
-            outState.size = {800, 600};
-            return true;
-        }
-
-        // Get current position
-        AXValueRef positionRef = nullptr;
-        AXError err = AXUIElementCopyAttributeValue(windowRef, kAXPositionAttribute, (CFTypeRef*)&positionRef);
-        if (err == kAXErrorSuccess && positionRef) {
-            AXValueGetValue(positionRef, (AXValueType)kAXValueCGPointType, &outState.position);
-            CFRelease(positionRef);
-        } else {
-            outState.position = {0, 0};
-        }
-
-        // Get current size
-        AXValueRef sizeRef = nullptr;
-        err = AXUIElementCopyAttributeValue(windowRef, kAXSizeAttribute, (CFTypeRef*)&sizeRef);
-        if (err == kAXErrorSuccess && sizeRef) {
-            AXValueGetValue(sizeRef, (AXValueType)kAXValueCGSizeType, &outState.size);
-            CFRelease(sizeRef);
-        } else {
-            outState.size = {800, 600};
-        }
-
-        CFRelease(windowRef);
-        return true;
-    }
+static bool copyAXValue(AXUIElementRef el, CFStringRef attr, AXValueType type, void *out) {
+    CFTypeRef value = nullptr;
+    if (AXUIElementCopyAttributeValue(el, attr, &value) != kAXErrorSuccess || !value) return false;
+    bool ok = CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetValue((AXValueRef)value, type, out);
+    CFRelease(value);
+    return ok;
 }
 
-// Hide an application (instant, no animation)
-bool hideWindow(pid_t pid, const std::string& windowTitle) {
-    @autoreleasepool {
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (!app) {
-            std::cerr << "Could not find app to hide for PID: " << pid << std::endl;
-            return false;
-        }
-
-        BOOL success = [app hide];
-        if (!success) {
-            std::cerr << "Failed to hide app for PID: " << pid << std::endl;
-            return false;
-        }
-
-        std::cout << "App hidden: " << [[app localizedName] UTF8String] << std::endl;
-        return true;
-    }
+static bool setAXValue(AXUIElementRef el, CFStringRef attr, AXValueType type, const void *in) {
+    AXValueRef value = AXValueCreate(type, in);
+    if (!value) return false;
+    AXError err = AXUIElementSetAttributeValue(el, attr, value);
+    CFRelease(value);
+    return err == kAXErrorSuccess;
 }
 
-// Restore a window to a specific position, size, and hidden state
-bool restoreWindow(const WindowState& state) {
-    @autoreleasepool {
-        // If the saved state was hidden, hide the app
-        if (state.isHidden) {
-            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:state.pid];
-            if (app) {
-                [app hide];
-                std::cout << "App hidden: " << state.windowTitle << std::endl;
-            }
-            return true;
-        }
-
-        // Otherwise, unhide and activate the app (instant, no animation)
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:state.pid];
-        if (app && app.isHidden) {
-            [app unhide];
-        }
-
-        AXUIElementRef windowRef = getWindowForPID(state.pid, state.windowTitle);
-        if (!windowRef) {
-            std::cerr << "Could not find window to restore" << std::endl;
-            return false;
-        }
-
-        AXError err;
-
-        // Restore position
-        AXValueRef positionValue = AXValueCreate((AXValueType)kAXValueCGPointType, &state.position);
-        err = AXUIElementSetAttributeValue(windowRef, kAXPositionAttribute, positionValue);
-        CFRelease(positionValue);
-
-        // Restore size
-        AXValueRef sizeValue = AXValueCreate((AXValueType)kAXValueCGSizeType, &state.size);
-        err = AXUIElementSetAttributeValue(windowRef, kAXSizeAttribute, sizeValue);
-        CFRelease(sizeValue);
-
-        // Bring to front
-        AXUIElementPerformAction(windowRef, kAXRaiseAction);
-
-        CFRelease(windowRef);
-
-        std::cout << "Window restored: " << state.windowTitle
-                  << " to (" << state.position.x << ", " << state.position.y
-                  << ") size " << state.size.width << "x" << state.size.height << std::endl;
-        return true;
-    }
+void setAccessibilityTimeout(float seconds) {
+    AXUIElementRef systemWide = AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(systemWide, seconds);  // applies to all elements
+    CFRelease(systemWide);
 }
 
-// Helper function to resize a window to specified position and size
-static bool resizeWindow(pid_t pid, const std::string& windowTitle, CGPoint position, CGSize size) {
-    @autoreleasepool {
-        if (pid <= 0) {
-            std::cerr << "Invalid PID: " << pid << std::endl;
-            return false;
-        }
+// ===============================
+// Window lookup
+// ===============================
+Window windowFromElement(AXUIElementRef element) {
+    Window w;
+    if (!element) return w;
 
-        // Unhide the app if hidden (instant, no animation)
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (app && app.isHidden) {
-            [app unhide];
-        }
-
-        AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
-        if (!windowRef) {
-            return false;
-        }
-
-        AXError err;
-
-        // Create AXValues for position and size
-        AXValueRef positionValue = AXValueCreate((AXValueType)kAXValueCGPointType, &position);
-        AXValueRef sizeValue = AXValueCreate((AXValueType)kAXValueCGSizeType, &size);
-
-        // Set window position
-        err = AXUIElementSetAttributeValue(windowRef, kAXPositionAttribute, positionValue);
-        if (err != kAXErrorSuccess) {
-            std::cerr << "Failed to set window position. Error: " << err << std::endl;
-        }
-
-        // Set window size
-        err = AXUIElementSetAttributeValue(windowRef, kAXSizeAttribute, sizeValue);
-        if (err != kAXErrorSuccess) {
-            std::cerr << "Failed to set window size. Error: " << err << std::endl;
-        }
-
-        // Bring window to front
-        err = AXUIElementPerformAction(windowRef, kAXRaiseAction);
-        if (err != kAXErrorSuccess) {
-            std::cerr << "Failed to raise window. Error: " << err << std::endl;
-        }
-
-        std::cout << "Resize complete for PID " << pid << std::endl;
-
-        // Cleanup
-        CFRelease(positionValue);
-        CFRelease(sizeValue);
-        CFRelease(windowRef);
-
-        return true;
+    NSString *role = nil;
+    if (!copyString(element, kAXRoleAttribute, &role) || ![role isEqualToString:(__bridge NSString *)kAXWindowRole]) {
+        return w;
     }
+    // Skip popovers, palettes, sheets, menu bar panels etc.
+    NSString *subrole = nil;
+    copyString(element, kAXSubroleAttribute, &subrole);
+    if (subrole && ![subrole isEqualToString:(__bridge NSString *)kAXStandardWindowSubrole] &&
+        ![subrole isEqualToString:(__bridge NSString *)kAXDialogSubrole]) {
+        return w;
+    }
+
+    pid_t pid = 0;
+    if (AXUIElementGetPid(element, &pid) != kAXErrorSuccess || pid <= 0) return w;
+
+    w.element = AXRef::retain(element);
+    w.pid = pid;
+    return w;
 }
 
-// Resize window to left half of visible screen
-bool resizeWindowLeft(pid_t pid, const std::string& windowTitle) {
-    @autoreleasepool {
-        // Get visible screen area (excludes menu bar and Dock)
-        NSRect visibleFrame = [[NSScreen mainScreen] visibleFrame];
+Window focusedWindowOfApp(pid_t pid) {
+    if (pid <= 0) return Window();
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return Window();
 
-        // macOS screen coordinates: origin is bottom-left
-        // Accessibility API uses top-left origin, so we need to convert
-        NSRect screenFrame = [[NSScreen mainScreen] frame];
+    CFTypeRef focused = nullptr;
+    AXError err = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &focused);
+    CFRelease(app);
+    if (err != kAXErrorSuccess || !focused) return Window();
 
-        CGFloat x = visibleFrame.origin.x;
-        CGFloat width = visibleFrame.size.width / 2.0;
-        CGFloat height = visibleFrame.size.height;
-
-        // Convert y coordinate: screen top-left origin for Accessibility API
-        // visibleFrame.origin.y is from bottom, we need from top
-        CGFloat y = screenFrame.size.height - visibleFrame.origin.y - visibleFrame.size.height;
-
-        CGPoint position = {x, y};
-        CGSize size = {width, height};
-
-        std::cout << "Resizing to LEFT: x=" << x << ", y=" << y
-                  << ", width=" << width << ", height=" << height << std::endl;
-
-        return resizeWindow(pid, windowTitle, position, size);
-    }
+    Window w = windowFromElement((AXUIElementRef)focused);
+    CFRelease(focused);
+    return w;
 }
 
-// Resize window to right half of visible screen
-bool resizeWindowRight(pid_t pid, const std::string& windowTitle) {
-    @autoreleasepool {
-        // Get visible screen area (excludes menu bar and Dock)
-        NSRect visibleFrame = [[NSScreen mainScreen] visibleFrame];
-        NSRect screenFrame = [[NSScreen mainScreen] frame];
-
-        CGFloat width = visibleFrame.size.width / 2.0;
-        CGFloat x = visibleFrame.origin.x + width;
-        CGFloat height = visibleFrame.size.height;
-
-        // Convert y coordinate for Accessibility API (top-left origin)
-        CGFloat y = screenFrame.size.height - visibleFrame.origin.y - visibleFrame.size.height;
-
-        CGPoint position = {x, y};
-        CGSize size = {width, height};
-
-        std::cout << "Resizing to RIGHT: x=" << x << ", y=" << y
-                  << ", width=" << width << ", height=" << height << std::endl;
-
-        return resizeWindow(pid, windowTitle, position, size);
-    }
+bool isWindowAlive(const Window& w) {
+    if (!w) return false;
+    // Any attribute read fails with kAXErrorInvalidUIElement once the window is gone.
+    NSString *role = nil;
+    return copyString(w.element.get(), kAXRoleAttribute, &role);
 }
 
-// Resize window to full visible screen (keeps Dock visible)
-bool resizeWindowFullscreen(pid_t pid, const std::string& windowTitle) {
-    @autoreleasepool {
-        // Get visible screen area (excludes menu bar and Dock)
-        NSRect visibleFrame = [[NSScreen mainScreen] visibleFrame];
-        NSRect screenFrame = [[NSScreen mainScreen] frame];
+// ===============================
+// Coordinates
+// ===============================
+// Accessibility uses a top-left origin anchored at the PRIMARY display (screens[0]),
+// Cocoa uses a bottom-left origin anchored at the same display.
+static CGFloat primaryScreenHeight() {
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    return screens.count ? screens[0].frame.size.height : 0;
+}
 
-        CGFloat x = visibleFrame.origin.x;
-        CGFloat width = visibleFrame.size.width;
-        CGFloat height = visibleFrame.size.height;
+static NSRect axToCocoa(CGRect r) {
+    return NSMakeRect(r.origin.x, primaryScreenHeight() - r.origin.y - r.size.height, r.size.width, r.size.height);
+}
 
-        // Convert y coordinate for Accessibility API (top-left origin)
-        CGFloat y = screenFrame.size.height - visibleFrame.origin.y - visibleFrame.size.height;
+static CGRect cocoaToAx(NSRect r) {
+    return CGRectMake(r.origin.x, primaryScreenHeight() - r.origin.y - r.size.height, r.size.width, r.size.height);
+}
 
-        CGPoint position = {x, y};
-        CGSize size = {width, height};
-
-        std::cout << "Resizing to FULLSCREEN: x=" << x << ", y=" << y
-                  << ", width=" << width << ", height=" << height << std::endl;
-
-        return resizeWindow(pid, windowTitle, position, size);
+// The screen holding the window's center, else the one it overlaps most.
+static NSScreen *screenForWindowFrame(CGRect axFrame) {
+    NSRect frame = axToCocoa(axFrame);
+    NSPoint center = NSMakePoint(NSMidX(frame), NSMidY(frame));
+    NSScreen *best = nil;
+    CGFloat bestArea = 0;
+    for (NSScreen *screen in [NSScreen screens]) {
+        if (NSPointInRect(center, screen.frame)) return screen;
+        NSRect overlap = NSIntersectionRect(frame, screen.frame);
+        CGFloat area = overlap.size.width * overlap.size.height;
+        if (area > bestArea) { bestArea = area; best = screen; }
     }
+    return best ?: [NSScreen mainScreen];
+}
+
+// ===============================
+// Geometry
+// ===============================
+bool getWindowFrame(const Window& w, CGRect& out) {
+    if (!w) return false;
+    CGPoint pos;
+    CGSize size;
+    if (!copyAXValue(w.element.get(), kAXPositionAttribute, (AXValueType)kAXValueCGPointType, &pos)) return false;
+    if (!copyAXValue(w.element.get(), kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size)) return false;
+    out = CGRectMake(pos.x, pos.y, size.width, size.height);
+    return true;
+}
+
+bool setWindowFrame(const Window& w, CGRect frame) {
+    if (!w) return false;
+    AXUIElementRef win = w.element.get();
+
+    // Bring back minimized windows first.
+    CFTypeRef minimized = nullptr;
+    if (AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute, &minimized) == kAXErrorSuccess && minimized) {
+        if (CFEqual(minimized, kCFBooleanTrue)) {
+            AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanFalse);
+        }
+        CFRelease(minimized);
+    }
+
+    // Chrome/Electron/etc. animate and ignore frame changes while
+    // AXEnhancedUserInterface is on; switch it off for the duration.
+    AXUIElementRef app = AXUIElementCreateApplication(w.pid);
+    CFStringRef enhancedAttr = CFSTR("AXEnhancedUserInterface");
+    bool hadEnhanced = false;
+    CFTypeRef enhanced = nullptr;
+    if (app && AXUIElementCopyAttributeValue(app, enhancedAttr, &enhanced) == kAXErrorSuccess && enhanced) {
+        hadEnhanced = CFEqual(enhanced, kCFBooleanTrue);
+        CFRelease(enhanced);
+    }
+    if (hadEnhanced) AXUIElementSetAttributeValue(app, enhancedAttr, kCFBooleanFalse);
+
+    // Size, then position, then size again: macOS clamps windows so they stay on
+    // screen, so whichever is set first can be adjusted by the system. Doing size
+    // twice makes the result independent of the starting frame (and of moving
+    // between displays of different sizes).
+    CGSize size = frame.size;
+    CGPoint pos = frame.origin;
+    setAXValue(win, kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size);
+    bool posOK = setAXValue(win, kAXPositionAttribute, (AXValueType)kAXValueCGPointType, &pos);
+    bool sizeOK = setAXValue(win, kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size);
+
+    if (hadEnhanced) AXUIElementSetAttributeValue(app, enhancedAttr, kCFBooleanTrue);
+    if (app) CFRelease(app);
+
+    if (!posOK || !sizeOK) NSLog(@"Failed to set frame for window of PID %d", w.pid);
+    return posOK && sizeOK;
+}
+
+void raiseWindow(const Window& w) {
+    if (w) AXUIElementPerformAction(w.element.get(), kAXRaiseAction);
+}
+
+bool placeWindow(const Window& w, Placement p) {
+    CGRect current;
+    if (!getWindowFrame(w, current)) return false;
+
+    NSRect visible = screenForWindowFrame(current).visibleFrame;  // excludes menu bar and Dock
+    CGFloat leftWidth = std::floor(visible.size.width / 2.0);
+    NSRect target = visible;
+    switch (p) {
+        case Placement::Left:
+            target.size.width = leftWidth;
+            break;
+        case Placement::Right:
+            target.origin.x += leftWidth;
+            target.size.width = visible.size.width - leftWidth;
+            break;
+        case Placement::Full:
+            break;
+    }
+
+    bool ok = setWindowFrame(w, cocoaToAx(target));
+    raiseWindow(w);
+    return ok;
+}
+
+bool windowFillsScreen(const Window& w) {
+    CGRect frame;
+    if (!getWindowFrame(w, frame)) return false;
+    NSRect visible = screenForWindowFrame(frame).visibleFrame;
+    return frame.size.width >= visible.size.width * 0.95 &&
+           frame.size.height >= visible.size.height * 0.95;
+}
+
+// ===============================
+// Hide / restore
+// ===============================
+bool isAppHidden(pid_t pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    return app && app.isHidden;
+}
+
+bool hideApp(pid_t pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app) return false;
+    if (![app hide]) {
+        NSLog(@"Failed to hide %@", app.localizedName);
+        return false;
+    }
+    return true;
+}
+
+bool unhideApp(pid_t pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app) return false;
+    return !app.isHidden || [app unhide];
+}
+
+bool getWindowState(const Window& w, WindowState& out) {
+    CGRect frame;
+    if (!getWindowFrame(w, frame)) return false;  // never invent a frame
+    out.window = w;
+    out.frame = frame;
+    out.appHidden = isAppHidden(w.pid);
+    return true;
+}
+
+bool restoreWindowState(const WindowState& s) {
+    if (!isWindowAlive(s.window)) return false;
+
+    if (s.appHidden) {
+        return hideApp(s.window.pid);
+    }
+
+    unhideApp(s.window.pid);
+    bool ok = setWindowFrame(s.window, s.frame);
+    raiseWindow(s.window);
+    return ok;
 }
