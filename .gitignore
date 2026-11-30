@@ -24,3 +24,6 @@ WindowResizer
 *.tmp
 *.swp
 *~
+
+# Removed files (no-rm rule)
+_trash/
