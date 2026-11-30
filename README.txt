@@ -19,6 +19,7 @@ the Accessibility API and NSWorkspace notifications.
 
 QUICK START
 -----------
+0. Once:     ./create-signing-identity.sh   (see SIGNING below)
 1. Build:    ./build.sh
 2. Run:      open WindowResizerSettings.app
 3. Grant Accessibility permission to WindowResizer.app when prompted
@@ -37,26 +38,38 @@ KEYBOARD SHORTCUTS (default)
 ----------------------------
 Ctrl+Cmd+Left   : Resize to LEFT 50%
 Ctrl+Cmd+Right  : Resize to RIGHT 50%
-Ctrl+Cmd+Up     : Split last 2 windows side-by-side
-Ctrl+Cmd+Down   : Hide/minimize window(s)
-Ctrl+Cmd+Enter  : Resize to FULLSCREEN
-Ctrl+Cmd+/      : UNDO last resize
+Ctrl+Cmd+Up     : Split your last 2 windows side-by-side
+                  (right after a Hide: bring the hidden windows back instead)
+Ctrl+Cmd+Down   : Hide the current app; if you're in a window from the last
+                  split, hide both apps of that split
+Ctrl+Cmd+Enter  : Resize to FULLSCREEN (visible area, Dock stays visible)
+Ctrl+Cmd+/      : UNDO; press again to go further back (up to 20 steps)
+
+Windows are placed on the display they're currently on.
+Shortcuts are consumed, so the frontmost app doesn't also receive them.
 
 
 CUSTOM KEYBINDINGS
 ------------------
-Create ~/.config/windowresizer/config.json:
+Easiest: click the menu bar icon, click a shortcut and press the new keys
+(Esc or clicking it again cancels). A shortcut already used by another action
+is rejected.
+
+Or edit ~/.config/windowresizer/config.json by hand:
 
 {
-    "resizeLeft": { "keycode": 123, "modifiers": ["control", "command"] },
+  "keybindings": {
+    "resizeLeft":  { "keycode": 123, "modifiers": ["control", "command"] },
     "resizeRight": { "keycode": 124, "modifiers": ["control", "command"] },
-    "split": { "keycode": 126, "modifiers": ["control", "command"] },
-    "hide": { "keycode": 125, "modifiers": ["control", "command"] },
-    "fullscreen": { "keycode": 36, "modifiers": ["control", "command"] },
-    "undo": { "keycode": 44, "modifiers": ["control", "command"] }
+    "split":       { "keycode": 126, "modifiers": ["control", "command"] },
+    "hide":        { "keycode": 125, "modifiers": ["control", "command"] },
+    "fullscreen":  { "keycode": 36,  "modifiers": ["control", "command"] },
+    "undo":        { "keycode": 44,  "modifiers": ["control", "command"] }
+  }
 }
 
-Changes are applied automatically (no restart needed).
+Changes are applied automatically (no restart needed). Actions left out keep
+their defaults.
 
 
 KEY CODES
@@ -68,6 +81,20 @@ PERMISSIONS
 -----------
 WindowResizer.app (the background service) requires Accessibility permission.
 Go to: System Settings > Privacy & Security > Accessibility > Enable WindowResizer
+
+It asks once at startup and then waits; shortcuts start working as soon as
+the permission is granted, no restart needed. Screen Recording is NOT needed.
+
+
+SIGNING
+-------
+macOS ties the Accessibility permission to the app's code signature. Ad-hoc
+signatures change on every build, so macOS would forget the permission each
+time. ./create-signing-identity.sh creates a self-signed certificate
+("WindowResizer Local Signing") in your login keychain; build.sh signs both
+apps with it so the signature stays the same across rebuilds. The first build
+asks for your login password so codesign may use the key ("Always Allow").
+Without the certificate, build.sh falls back to ad-hoc signing.
 
 
 FILES
@@ -81,6 +108,7 @@ WindowResizerSettings/   - Settings app source (SwiftUI menu bar panel)
 WindowResizer.mm         - Window resizing implementation
 WindowResizer.h          - Library header
 build.sh                 - Build script
+create-signing-identity.sh - One-time local signing certificate setup
 
 
 ================================================================================
