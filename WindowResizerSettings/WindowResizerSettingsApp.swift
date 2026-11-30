@@ -4,7 +4,6 @@ import AppKit
 @main
 struct WindowResizerSettingsApp: App {
     @StateObject private var configManager = KeybindingConfigManager.shared
-    @State private var serviceMonitorTimer: Timer?
 
     init() {
         // Launch the background service with a small delay to ensure system is ready
@@ -12,7 +11,8 @@ struct WindowResizerSettingsApp: App {
             WindowResizerSettingsApp.ensureServiceRunning()
         }
 
-        // Set up periodic monitoring to ensure service stays running
+        // Relaunch the service if it crashes. (It no longer quits on its own when
+        // Accessibility permission is missing, so this can't cause an alert loop.)
         DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
             Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { _ in
                 WindowResizerSettingsApp.ensureServiceRunning()

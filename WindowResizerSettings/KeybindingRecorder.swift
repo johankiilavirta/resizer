@@ -2,66 +2,31 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-// MARK: - Keybinding Recorder View
-
-struct KeybindingRecorderView: View {
-    let action: KeybindingAction
-    @Binding var keybinding: Keybinding
-    @State private var isRecording = false
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: action.icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 24)
-
-            Text(action.displayName)
-                .font(.system(size: 14, weight: .medium))
-
-            Spacer()
-
-            KeybindingButton(
-                keybinding: $keybinding,
-                isRecording: $isRecording
-            )
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-}
-
-// MARK: - Keybinding Button (Clickable to Record)
+// MARK: - Keybinding Button (click to record, click again or Esc to cancel)
 
 struct KeybindingButton: View {
     @Binding var keybinding: Keybinding
     @Binding var isRecording: Bool
+    /// Name of another action that already uses this shortcut, or nil if it's free.
+    var conflict: (Keybinding) -> String? = { _ in nil }
+
+    @State private var message: String?
 
     var body: some View {
         Button(action: {
-            isRecording = true
+            message = nil
+            isRecording.toggle()
         }) {
             HStack(spacing: 4) {
                 if isRecording {
-                    Text("Press keys...")
+                    Text(message ?? "Press keys… (Esc to cancel)")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(message == nil ? Color.orange : Color.red)
                 } else {
                     ForEach(modifierSymbols, id: \.self) { symbol in
-                        Text(symbol)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(.quaternary)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                        keyCap(symbol)
                     }
-
-                    Text(keybinding.keycodeName)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(.quaternary)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                    keyCap(keybinding.keycodeName)
                 }
             }
             .padding(.horizontal, 8)
@@ -75,23 +40,71 @@ struct KeybindingButton: View {
         }
         .buttonStyle(.plain)
         .background(
-            KeyEventCaptureView(isRecording: $isRecording, keybinding: $keybinding)
-                .frame(width: 0, height: 0)
+            KeyEventCaptureView(
+                isRecording: $isRecording,
+                onCapture: capture,
+                onCancel: { isRecording = false }
+            )
+            .frame(width: 0, height: 0)
         )
     }
 
+    private func capture(_ newBinding: Keybinding) {
+        if let other = conflict(newBinding) {
+            NSSound.beep()
+            message = "Already used by \(other)"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                if message == "Already used by \(other)" { message = nil }
+            }
+            return  // keep recording so you can try another shortcut
+        }
+        keybinding = newBinding
+        isRecording = false
+    }
+
+    private func keyCap(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(.quaternary)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
     private var modifierSymbols: [String] {
-        var symbols: [String] = []
-        for mod in keybinding.modifiers {
+        keybinding.modifiers.compactMap { mod in
             switch mod.lowercased() {
-            case "control", "ctrl": symbols.append("^")
-            case "command", "cmd": symbols.append("Cmd")
-            case "option", "alt": symbols.append("Opt")
-            case "shift": symbols.append("Shift")
-            default: break
+            case "control", "ctrl": return "^"
+            case "command", "cmd": return "Cmd"
+            case "option", "alt": return "Opt"
+            case "shift": return "Shift"
+            default: return nil
             }
         }
-        return symbols
+    }
+}
+
+// MARK: - Pausing the background service while recording
+
+/// While a shortcut is being recorded, the background service lets hotkeys
+/// through instead of acting on them (and swallowing them), so they reach this
+/// app. Counted, so switching directly from one row to another stays paused.
+enum ServicePause {
+    private static var activeRecorders = 0
+
+    static func recordingChanged(_ recording: Bool) {
+        let before = activeRecorders
+        activeRecorders = max(0, activeRecorders + (recording ? 1 : -1))
+        if before == 0 && activeRecorders > 0 {
+            post("com.windowresizer.recordingStarted")
+        } else if before > 0 && activeRecorders == 0 {
+            post("com.windowresizer.recordingStopped")
+        }
+    }
+
+    private static func post(_ name: String) {
+        DistributedNotificationCenter.default().postNotificationName(
+            NSNotification.Name(name), object: nil, userInfo: nil, deliverImmediately: true)
     }
 }
 
@@ -99,36 +112,74 @@ struct KeybindingButton: View {
 
 struct KeyEventCaptureView: NSViewRepresentable {
     @Binding var isRecording: Bool
-    @Binding var keybinding: Keybinding
+    let onCapture: (Keybinding) -> Void
+    let onCancel: () -> Void
 
     func makeNSView(context: Context) -> KeyCaptureNSView {
-        let view = KeyCaptureNSView()
-        view.onKeyCapture = { keycode, modifiers in
-            self.keybinding = Keybinding(keycode: keycode, modifiers: modifiers)
-            self.isRecording = false
-        }
-        return view
+        KeyCaptureNSView()
     }
 
     func updateNSView(_ nsView: KeyCaptureNSView, context: Context) {
+        nsView.onCapture = onCapture
+        nsView.onCancel = onCancel
         nsView.isRecording = isRecording
+    }
+
+    static func dismantleNSView(_ nsView: KeyCaptureNSView, coordinator: ()) {
+        nsView.isRecording = false
     }
 }
 
 // MARK: - Key Capture NSView
 
-class KeyCaptureNSView: NSView {
+final class KeyCaptureNSView: NSView {
+    var onCapture: ((Keybinding) -> Void)?
+    var onCancel: (() -> Void)?
+
     var isRecording = false {
         didSet {
+            guard isRecording != oldValue else { return }
+            ServicePause.recordingChanged(isRecording)
             if isRecording {
                 window?.makeFirstResponder(self)
             }
         }
     }
 
-    var onKeyCapture: ((Int, [String]) -> Void)?
+    private var resignKeyObserver: NSObjectProtocol?
 
     override var acceptsFirstResponder: Bool { true }
+
+    // Clicking another row's button, or closing the panel, cancels recording.
+    override func resignFirstResponder() -> Bool {
+        if isRecording { onCancel?() }
+        return true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let observer = resignKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignKeyObserver = nil
+        }
+        guard let window else {
+            if isRecording { onCancel?() }
+            return
+        }
+        resignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isRecording else { return }
+            self.onCancel?()
+        }
+    }
+
+    deinit {
+        if let observer = resignKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if isRecording { ServicePause.recordingChanged(false) }
+    }
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else {
@@ -137,38 +188,27 @@ class KeyCaptureNSView: NSView {
         }
 
         let keycode = Int(event.keyCode)
+        let flags = event.modifierFlags
         var modifiers: [String] = []
+        if flags.contains(.control) { modifiers.append("control") }
+        if flags.contains(.command) { modifiers.append("command") }
+        if flags.contains(.option) { modifiers.append("option") }
+        if flags.contains(.shift) { modifiers.append("shift") }
 
-        if event.modifierFlags.contains(.control) {
-            modifiers.append("control")
-        }
-        if event.modifierFlags.contains(.command) {
-            modifiers.append("command")
-        }
-        if event.modifierFlags.contains(.option) {
-            modifiers.append("option")
-        }
-        if event.modifierFlags.contains(.shift) {
-            modifiers.append("shift")
-        }
-
-        // Require at least one modifier
+        // Shortcuts need at least one modifier; a bare Esc cancels.
         if modifiers.isEmpty {
-            NSSound.beep()
+            if keycode == kVK_Escape {
+                onCancel?()
+            } else {
+                NSSound.beep()
+            }
             return
         }
 
-        // Ignore pure modifier keys
-        let modifierKeycodes = [kVK_Control, kVK_RightControl, kVK_Command, kVK_RightCommand,
-                               kVK_Option, kVK_RightOption, kVK_Shift, kVK_RightShift]
-        if modifierKeycodes.contains(keycode) {
-            return
-        }
-
-        onKeyCapture?(keycode, modifiers)
+        onCapture?(Keybinding(keycode: keycode, modifiers: modifiers))
     }
 
     override func flagsChanged(with event: NSEvent) {
-        // Just show visual feedback but don't capture modifiers alone
+        // Modifier keys alone are never a shortcut.
     }
 }

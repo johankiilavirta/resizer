@@ -40,6 +40,11 @@ struct Keybinding: Codable, Equatable {
         return flags
     }
 
+    // Same key and same modifiers, regardless of the order they're listed in
+    func isSameShortcut(as other: Keybinding) -> Bool {
+        keycode == other.keycode && cgEventFlags == other.cgEventFlags
+    }
+
     // Human-readable display string
     var displayString: String {
         var parts: [String] = []
@@ -237,7 +242,7 @@ class KeybindingConfigManager: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(config)
-            try data.write(to: configFile)
+            try data.write(to: configFile, options: .atomic)
 
             print("Config saved to: \(configFile.path)")
         } catch {
@@ -255,5 +260,10 @@ class KeybindingConfigManager: ObservableObject {
 
     func setBinding(_ binding: Keybinding, for action: KeybindingAction) {
         config.setBinding(binding, for: action)
+    }
+
+    // Another action that already uses this shortcut, if any
+    func action(using binding: Keybinding, otherThan action: KeybindingAction) -> KeybindingAction? {
+        KeybindingAction.allCases.first { $0 != action && config.binding(for: $0).isSameShortcut(as: binding) }
     }
 }

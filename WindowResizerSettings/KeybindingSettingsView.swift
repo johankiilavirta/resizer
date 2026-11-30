@@ -110,7 +110,8 @@ struct KeybindingRow: View {
 
             KeybindingButton(
                 keybinding: binding,
-                isRecording: $isRecording
+                isRecording: $isRecording,
+                conflict: { configManager.action(using: $0, otherThan: action)?.displayName }
             )
         }
         .padding(.horizontal, 16)
