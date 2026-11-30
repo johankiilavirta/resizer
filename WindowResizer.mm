@@ -82,172 +82,173 @@ AXUIElementRef getWindowForPID(pid_t pid, const std::string& windowTitle) {
     return matchedWindow;
 }
 
-// Get current window state (position, size, and minimized status)
+// Get current window state (position, size, and hidden status)
 bool getWindowState(pid_t pid, const std::string& windowTitle, WindowState& outState) {
-    AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
-    if (!windowRef) {
-        return false;
-    }
+    @autoreleasepool {
+        outState.pid = pid;
+        outState.windowTitle = windowTitle;
+        outState.isHidden = false;
 
-    outState.pid = pid;
-    outState.windowTitle = windowTitle;
-    outState.isMinimized = false;
+        // Check if app is hidden
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (app) {
+            outState.isHidden = app.isHidden;
+        }
 
-    // Get minimized status
-    CFBooleanRef isMinimizedRef = nullptr;
-    AXError err = AXUIElementCopyAttributeValue(windowRef, kAXMinimizedAttribute, (CFTypeRef*)&isMinimizedRef);
-    if (err == kAXErrorSuccess && isMinimizedRef) {
-        outState.isMinimized = (isMinimizedRef == kCFBooleanTrue);
-        CFRelease(isMinimizedRef);
-    }
+        AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
+        if (!windowRef) {
+            // Even if we can't get window, we have the hidden state
+            outState.position = {0, 0};
+            outState.size = {800, 600};
+            return true;
+        }
 
-    // Get current position
-    AXValueRef positionRef = nullptr;
-    err = AXUIElementCopyAttributeValue(windowRef, kAXPositionAttribute, (CFTypeRef*)&positionRef);
-    if (err == kAXErrorSuccess && positionRef) {
-        AXValueGetValue(positionRef, (AXValueType)kAXValueCGPointType, &outState.position);
-        CFRelease(positionRef);
-    } else {
-        outState.position = {0, 0};
-    }
+        // Get current position
+        AXValueRef positionRef = nullptr;
+        AXError err = AXUIElementCopyAttributeValue(windowRef, kAXPositionAttribute, (CFTypeRef*)&positionRef);
+        if (err == kAXErrorSuccess && positionRef) {
+            AXValueGetValue(positionRef, (AXValueType)kAXValueCGPointType, &outState.position);
+            CFRelease(positionRef);
+        } else {
+            outState.position = {0, 0};
+        }
 
-    // Get current size
-    AXValueRef sizeRef = nullptr;
-    err = AXUIElementCopyAttributeValue(windowRef, kAXSizeAttribute, (CFTypeRef*)&sizeRef);
-    if (err == kAXErrorSuccess && sizeRef) {
-        AXValueGetValue(sizeRef, (AXValueType)kAXValueCGSizeType, &outState.size);
-        CFRelease(sizeRef);
-    } else {
-        outState.size = {800, 600};
-    }
+        // Get current size
+        AXValueRef sizeRef = nullptr;
+        err = AXUIElementCopyAttributeValue(windowRef, kAXSizeAttribute, (CFTypeRef*)&sizeRef);
+        if (err == kAXErrorSuccess && sizeRef) {
+            AXValueGetValue(sizeRef, (AXValueType)kAXValueCGSizeType, &outState.size);
+            CFRelease(sizeRef);
+        } else {
+            outState.size = {800, 600};
+        }
 
-    CFRelease(windowRef);
-    return true;
-}
-
-// Hide/minimize a window
-bool hideWindow(pid_t pid, const std::string& windowTitle) {
-    AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
-    if (!windowRef) {
-        std::cerr << "Could not find window to hide" << std::endl;
-        return false;
-    }
-
-    AXError err = AXUIElementSetAttributeValue(windowRef, kAXMinimizedAttribute, kCFBooleanTrue);
-    CFRelease(windowRef);
-
-    if (err != kAXErrorSuccess) {
-        std::cerr << "Failed to minimize window. Error: " << err << std::endl;
-        return false;
-    }
-
-    std::cout << "Window minimized: " << windowTitle << std::endl;
-    return true;
-}
-
-// Restore a window to a specific position, size, and minimized state
-bool restoreWindow(const WindowState& state) {
-    AXUIElementRef windowRef = getWindowForPID(state.pid, state.windowTitle);
-    if (!windowRef) {
-        std::cerr << "Could not find window to restore" << std::endl;
-        return false;
-    }
-
-    AXError err;
-
-    // If the saved state was minimized, minimize the window
-    if (state.isMinimized) {
-        err = AXUIElementSetAttributeValue(windowRef, kAXMinimizedAttribute, kCFBooleanTrue);
         CFRelease(windowRef);
-        std::cout << "Window minimized: " << state.windowTitle << std::endl;
         return true;
     }
+}
 
-    // Otherwise, unminimize if currently minimized
-    CFBooleanRef isMinimizedRef = nullptr;
-    err = AXUIElementCopyAttributeValue(windowRef, kAXMinimizedAttribute, (CFTypeRef*)&isMinimizedRef);
-    if (err == kAXErrorSuccess && isMinimizedRef == kCFBooleanTrue) {
-        AXUIElementSetAttributeValue(windowRef, kAXMinimizedAttribute, kCFBooleanFalse);
+// Hide an application (instant, no animation)
+bool hideWindow(pid_t pid, const std::string& windowTitle) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app) {
+            std::cerr << "Could not find app to hide for PID: " << pid << std::endl;
+            return false;
+        }
+
+        BOOL success = [app hide];
+        if (!success) {
+            std::cerr << "Failed to hide app for PID: " << pid << std::endl;
+            return false;
+        }
+
+        std::cout << "App hidden: " << [[app localizedName] UTF8String] << std::endl;
+        return true;
     }
-    if (isMinimizedRef) CFRelease(isMinimizedRef);
+}
 
-    // Restore position
-    AXValueRef positionValue = AXValueCreate((AXValueType)kAXValueCGPointType, &state.position);
-    err = AXUIElementSetAttributeValue(windowRef, kAXPositionAttribute, positionValue);
-    CFRelease(positionValue);
+// Restore a window to a specific position, size, and hidden state
+bool restoreWindow(const WindowState& state) {
+    @autoreleasepool {
+        // If the saved state was hidden, hide the app
+        if (state.isHidden) {
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:state.pid];
+            if (app) {
+                [app hide];
+                std::cout << "App hidden: " << state.windowTitle << std::endl;
+            }
+            return true;
+        }
 
-    // Restore size
-    AXValueRef sizeValue = AXValueCreate((AXValueType)kAXValueCGSizeType, &state.size);
-    err = AXUIElementSetAttributeValue(windowRef, kAXSizeAttribute, sizeValue);
-    CFRelease(sizeValue);
+        // Otherwise, unhide and activate the app (instant, no animation)
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:state.pid];
+        if (app && app.isHidden) {
+            [app unhide];
+        }
 
-    // Bring to front
-    AXUIElementPerformAction(windowRef, kAXRaiseAction);
+        AXUIElementRef windowRef = getWindowForPID(state.pid, state.windowTitle);
+        if (!windowRef) {
+            std::cerr << "Could not find window to restore" << std::endl;
+            return false;
+        }
 
-    CFRelease(windowRef);
+        AXError err;
 
-    std::cout << "Window restored: " << state.windowTitle
-              << " to (" << state.position.x << ", " << state.position.y
-              << ") size " << state.size.width << "x" << state.size.height << std::endl;
-    return true;
+        // Restore position
+        AXValueRef positionValue = AXValueCreate((AXValueType)kAXValueCGPointType, &state.position);
+        err = AXUIElementSetAttributeValue(windowRef, kAXPositionAttribute, positionValue);
+        CFRelease(positionValue);
+
+        // Restore size
+        AXValueRef sizeValue = AXValueCreate((AXValueType)kAXValueCGSizeType, &state.size);
+        err = AXUIElementSetAttributeValue(windowRef, kAXSizeAttribute, sizeValue);
+        CFRelease(sizeValue);
+
+        // Bring to front
+        AXUIElementPerformAction(windowRef, kAXRaiseAction);
+
+        CFRelease(windowRef);
+
+        std::cout << "Window restored: " << state.windowTitle
+                  << " to (" << state.position.x << ", " << state.position.y
+                  << ") size " << state.size.width << "x" << state.size.height << std::endl;
+        return true;
+    }
 }
 
 // Helper function to resize a window to specified position and size
 static bool resizeWindow(pid_t pid, const std::string& windowTitle, CGPoint position, CGSize size) {
-    if (pid <= 0) {
-        std::cerr << "Invalid PID: " << pid << std::endl;
-        return false;
-    }
-
-    AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
-    if (!windowRef) {
-        return false;
-    }
-
-    AXError err;
-
-    // Check if window is minimized
-    CFBooleanRef isMinimizedRef = nullptr;
-    err = AXUIElementCopyAttributeValue(windowRef, kAXMinimizedAttribute, (CFTypeRef*)&isMinimizedRef);
-    if (err == kAXErrorSuccess && isMinimizedRef == kCFBooleanTrue) {
-        // Unminimize the window
-        err = AXUIElementSetAttributeValue(windowRef, kAXMinimizedAttribute, kCFBooleanFalse);
-        if (err != kAXErrorSuccess) {
-            std::cerr << "Failed to unminimize window. Error: " << err << std::endl;
+    @autoreleasepool {
+        if (pid <= 0) {
+            std::cerr << "Invalid PID: " << pid << std::endl;
+            return false;
         }
-        if (isMinimizedRef) CFRelease(isMinimizedRef);
+
+        // Unhide the app if hidden (instant, no animation)
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (app && app.isHidden) {
+            [app unhide];
+        }
+
+        AXUIElementRef windowRef = getWindowForPID(pid, windowTitle);
+        if (!windowRef) {
+            return false;
+        }
+
+        AXError err;
+
+        // Create AXValues for position and size
+        AXValueRef positionValue = AXValueCreate((AXValueType)kAXValueCGPointType, &position);
+        AXValueRef sizeValue = AXValueCreate((AXValueType)kAXValueCGSizeType, &size);
+
+        // Set window position
+        err = AXUIElementSetAttributeValue(windowRef, kAXPositionAttribute, positionValue);
+        if (err != kAXErrorSuccess) {
+            std::cerr << "Failed to set window position. Error: " << err << std::endl;
+        }
+
+        // Set window size
+        err = AXUIElementSetAttributeValue(windowRef, kAXSizeAttribute, sizeValue);
+        if (err != kAXErrorSuccess) {
+            std::cerr << "Failed to set window size. Error: " << err << std::endl;
+        }
+
+        // Bring window to front
+        err = AXUIElementPerformAction(windowRef, kAXRaiseAction);
+        if (err != kAXErrorSuccess) {
+            std::cerr << "Failed to raise window. Error: " << err << std::endl;
+        }
+
+        std::cout << "Resize complete for PID " << pid << std::endl;
+
+        // Cleanup
+        CFRelease(positionValue);
+        CFRelease(sizeValue);
+        CFRelease(windowRef);
+
+        return true;
     }
-
-    // Create AXValues for position and size
-    AXValueRef positionValue = AXValueCreate((AXValueType)kAXValueCGPointType, &position);
-    AXValueRef sizeValue = AXValueCreate((AXValueType)kAXValueCGSizeType, &size);
-
-    // Set window position
-    err = AXUIElementSetAttributeValue(windowRef, kAXPositionAttribute, positionValue);
-    if (err != kAXErrorSuccess) {
-        std::cerr << "Failed to set window position. Error: " << err << std::endl;
-    }
-
-    // Set window size
-    err = AXUIElementSetAttributeValue(windowRef, kAXSizeAttribute, sizeValue);
-    if (err != kAXErrorSuccess) {
-        std::cerr << "Failed to set window size. Error: " << err << std::endl;
-    }
-
-    // Bring window to front
-    err = AXUIElementPerformAction(windowRef, kAXRaiseAction);
-    if (err != kAXErrorSuccess) {
-        std::cerr << "Failed to raise window. Error: " << err << std::endl;
-    }
-
-    std::cout << "Resize complete for PID " << pid << std::endl;
-
-    // Cleanup
-    CFRelease(positionValue);
-    CFRelease(sizeValue);
-    CFRelease(windowRef);
-
-    return true;
 }
 
 // Resize window to left half of visible screen

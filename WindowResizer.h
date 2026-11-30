@@ -11,7 +11,7 @@ struct WindowState {
     std::string windowTitle;
     CGPoint position;
     CGSize size;
-    bool isMinimized;
+    bool isHidden;
 };
 
 // Resize window to left half of visible screen

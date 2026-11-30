@@ -4,10 +4,20 @@ import AppKit
 @main
 struct WindowResizerSettingsApp: App {
     @StateObject private var configManager = KeybindingConfigManager.shared
+    @State private var serviceMonitorTimer: Timer?
 
     init() {
-        // Launch the background service (WindowResizer.app)
-        launchBackgroundService()
+        // Launch the background service with a small delay to ensure system is ready
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            WindowResizerSettingsApp.ensureServiceRunning()
+        }
+
+        // Set up periodic monitoring to ensure service stays running
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
+            Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { _ in
+                WindowResizerSettingsApp.ensureServiceRunning()
+            }
+        }
     }
 
     var body: some Scene {
@@ -20,21 +30,51 @@ struct WindowResizerSettingsApp: App {
         .menuBarExtraStyle(.window)
     }
 
-    private func launchBackgroundService() {
-        // Find WindowResizer.app in the same directory
+    private static func isServiceRunning() -> Bool {
+        let runningApps = NSWorkspace.shared.runningApplications
+        return runningApps.contains { $0.bundleIdentifier == "com.windowresizer.app" }
+    }
+
+    private static func getServicePath() -> String? {
         let settingsPath = Bundle.main.bundlePath
         let parentDir = (settingsPath as NSString).deletingLastPathComponent
         let servicePath = (parentDir as NSString).appendingPathComponent("WindowResizer.app")
 
-        let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: servicePath) {
-            let url = URL(fileURLWithPath: servicePath)
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = false  // Don't bring to front
-            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
-                if let error = error {
-                    print("Failed to launch WindowResizer: \(error)")
+        if FileManager.default.fileExists(atPath: servicePath) {
+            return servicePath
+        }
+        return nil
+    }
+
+    static func ensureServiceRunning() {
+        guard !isServiceRunning() else {
+            return
+        }
+
+        guard let servicePath = getServicePath() else {
+            print("WindowResizer.app not found")
+            return
+        }
+
+        print("Starting WindowResizer background service...")
+        launchService(at: servicePath, retryCount: 3)
+    }
+
+    private static func launchService(at path: String, retryCount: Int) {
+        let url = URL(fileURLWithPath: path)
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
+            if let error = error {
+                print("Failed to launch WindowResizer: \(error)")
+                if retryCount > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        launchService(at: path, retryCount: retryCount - 1)
+                    }
                 }
+            } else if app != nil {
+                print("WindowResizer background service started successfully")
             }
         }
     }
