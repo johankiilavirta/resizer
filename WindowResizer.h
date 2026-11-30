@@ -62,6 +62,9 @@ bool isWindowAlive(const Window& w);
 bool getWindowFrame(const Window& w, CGRect& out);
 bool setWindowFrame(const Window& w, CGRect frame);
 void raiseWindow(const Window& w);
+// Make the window's app frontmost and the window its main (focused) window.
+// Un-hiding an app does NOT do this by itself.
+void focusWindow(const Window& w);
 
 // Move a window to the left/right half or the whole visible area of the screen it is on.
 bool placeWindow(const Window& w, Placement p);

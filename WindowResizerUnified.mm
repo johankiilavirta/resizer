@@ -161,6 +161,7 @@ static std::deque<Window> g_recentWindows;           // most recently focused fi
 static std::deque<std::vector<WindowState>> g_undo;  // most recent first
 static std::vector<Window> g_lastSplit;              // {left, right} from the last split
 static std::vector<WindowState> g_lastHide;          // what the last hide hid, for split to bring back
+static Window g_lastHideFocus;                       // the window you were in when you hid them
 
 static bool isOwnApp(pid_t pid) {
     if (pid == getpid()) return true;
@@ -255,6 +256,8 @@ static void place(Placement p) {
 static bool restoreLastHide() {
     std::vector<WindowState> hidden;
     hidden.swap(g_lastHide);
+    Window focus = g_lastHideFocus;
+    g_lastHideFocus = Window();
 
     bool anyStillHidden = false;
     std::vector<Window> windows;
@@ -274,6 +277,9 @@ static bool restoreLastHide() {
         setWindowFrame(s.window, s.frame);
         raiseWindow(s.window);
     }
+    // Unhiding doesn't activate the apps; without this, focus stays wherever
+    // macOS moved it on hide, and the next hide acts on that app instead.
+    if (isWindowAlive(focus)) focusWindow(focus);
     return true;
 }
 
@@ -341,6 +347,7 @@ static void hide() {
     }
     for (const auto& w : toHide) hideApp(w.pid);
     g_lastHide = before;
+    g_lastHideFocus = current;
 }
 
 // Real multi-level undo: each press goes one step further back.
@@ -353,7 +360,10 @@ static void undo() {
 
 static void runAction(Action action) {
     // "Split brings back what hide hid" only applies right after a hide.
-    if (action != Action::Split) g_lastHide.clear();
+    if (action != Action::Split) {
+        g_lastHide.clear();
+        g_lastHideFocus = Window();
+    }
 
     switch (action) {
         case Action::ResizeLeft: place(Placement::Left); break;

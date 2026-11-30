@@ -179,6 +179,17 @@ void raiseWindow(const Window& w) {
     if (w) AXUIElementPerformAction(w.element.get(), kAXRaiseAction);
 }
 
+void focusWindow(const Window& w) {
+    if (!w) return;
+    AXUIElementRef app = AXUIElementCreateApplication(w.pid);
+    if (app) {
+        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+        CFRelease(app);
+    }
+    AXUIElementSetAttributeValue(w.element.get(), kAXMainAttribute, kCFBooleanTrue);
+    AXUIElementPerformAction(w.element.get(), kAXRaiseAction);
+}
+
 bool placeWindow(const Window& w, Placement p) {
     CGRect current;
     if (!getWindowFrame(w, current)) return false;
@@ -251,8 +262,13 @@ bool restoreWindowState(const WindowState& s) {
         return hideApp(s.window.pid);
     }
 
+    bool wasHidden = isAppHidden(s.window.pid);
     unhideApp(s.window.pid);
     bool ok = setWindowFrame(s.window, s.frame);
-    raiseWindow(s.window);
+    if (wasHidden) {
+        focusWindow(s.window);  // e.g. undoing a hide: give focus back too
+    } else {
+        raiseWindow(s.window);
+    }
     return ok;
 }
