@@ -82,8 +82,8 @@ struct Keybinding: Codable, Equatable {
         case kVK_Delete: return "Delete"
         case kVK_Escape: return "Esc"
         case kVK_ANSI_Slash: return "/"
-        case kVK_ANSI_Comma: return shiftShownAsSymbol ? "<" : ","
-        case kVK_ANSI_Period: return shiftShownAsSymbol ? ">" : "."
+        case kVK_ANSI_Comma: return shiftShownAsSymbol ? "<" : ", <"
+        case kVK_ANSI_Period: return shiftShownAsSymbol ? ">" : ". >"
         case kVK_ANSI_Semicolon: return ";"
         case kVK_ANSI_Quote: return "'"
         case kVK_ANSI_LeftBracket: return "["
@@ -187,8 +187,8 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .split: return Keybinding(keycode: kVK_UpArrow, modifiers: ["control", "command"])
         case .hide: return Keybinding(keycode: kVK_DownArrow, modifiers: ["control", "command"])
         case .fullscreen: return Keybinding(keycode: kVK_Return, modifiers: ["control", "command"])
-        case .undo: return Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "command", "shift"])   // <
-        case .redo: return Keybinding(keycode: kVK_ANSI_Period, modifiers: ["control", "command", "shift"])  // >
+        case .undo: return Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "command"])   // the < key
+        case .redo: return Keybinding(keycode: kVK_ANSI_Period, modifiers: ["control", "command"])  // the > key
         }
     }
 }

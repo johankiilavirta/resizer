@@ -3,7 +3,13 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <cmath>
+#include <os/log.h>
 #include "WindowResizer.h"
+
+static os_log_t libLog() {
+    static os_log_t log = os_log_create("com.windowresizer.app", "windows");
+    return log;
+}
 
 // ===============================
 // Small AX helpers
@@ -171,7 +177,11 @@ bool setWindowFrame(const Window& w, CGRect frame) {
     if (hadEnhanced) AXUIElementSetAttributeValue(app, enhancedAttr, kCFBooleanTrue);
     if (app) CFRelease(app);
 
-    if (!posOK || !sizeOK) NSLog(@"Failed to set frame for window of PID %d", w.pid);
+    if (!posOK || !sizeOK) {
+        NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
+        os_log(libLog(), "Failed to set frame for a %{public}@ window (position ok: %d, size ok: %d)",
+               a.localizedName, posOK, sizeOK);
+    }
     return posOK && sizeOK;
 }
 
@@ -233,17 +243,27 @@ bool isAppHidden(pid_t pid) {
 bool hideApp(pid_t pid) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!app) return false;
-    if (![app hide]) {
-        NSLog(@"Failed to hide %@", app.localizedName);
-        return false;
-    }
-    return true;
+    if ([app hide]) return true;
+
+    // Some apps (seen with Ghostty) refuse -hide; ask through Accessibility instead.
+    AXUIElementRef axApp = AXUIElementCreateApplication(pid);
+    AXError err = axApp ? AXUIElementSetAttributeValue(axApp, kAXHiddenAttribute, kCFBooleanTrue) : kAXErrorFailure;
+    if (axApp) CFRelease(axApp);
+    if (err == kAXErrorSuccess) return true;
+
+    os_log(libLog(), "Failed to hide %{public}@ (AX error %d)", app.localizedName, (int)err);
+    return false;
 }
 
 bool unhideApp(pid_t pid) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!app) return false;
-    return !app.isHidden || [app unhide];
+    if (!app.isHidden || [app unhide]) return true;
+
+    AXUIElementRef axApp = AXUIElementCreateApplication(pid);
+    AXError err = axApp ? AXUIElementSetAttributeValue(axApp, kAXHiddenAttribute, kCFBooleanFalse) : kAXErrorFailure;
+    if (axApp) CFRelease(axApp);
+    return err == kAXErrorSuccess;
 }
 
 bool getWindowState(const Window& w, WindowState& out) {

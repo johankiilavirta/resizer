@@ -13,7 +13,17 @@
 #include <set>
 #include <string>
 #include <unistd.h>
+#include <os/log.h>
 #include "WindowResizer.h"
+
+// Unlike NSLog, these show their arguments in Console / `log show`
+// (NSLog redacts strings as <private>). View with:
+//   /usr/bin/log show --last 10m --predicate 'subsystem == "com.windowresizer.app"'
+static os_log_t serviceLog() {
+    static os_log_t log = os_log_create("com.windowresizer.app", "service");
+    return log;
+}
+#define LOG(fmt, ...) os_log(serviceLog(), fmt, ##__VA_ARGS__)
 
 static NSString *const kServiceBundleID = @"com.windowresizer.app";
 static NSString *const kSettingsBundleID = @"com.windowresizer.settings";
@@ -56,8 +66,9 @@ static std::map<Action, Keybinding> defaultKeybindings() {
         {Action::Split, {126, mods}},        // Up arrow
         {Action::Hide, {125, mods}},         // Down arrow
         {Action::Fullscreen, {36, mods}},    // Return
-        {Action::Undo, {43, mods | kCGEventFlagMaskShift}},  // <  (Shift + ,)
-        {Action::Redo, {47, mods | kCGEventFlagMaskShift}},  // >  (Shift + .)
+        // The , and . keys (labelled < and >), without Shift.
+        {Action::Undo, {43, mods}},
+        {Action::Redo, {47, mods}},
     };
 }
 
@@ -379,18 +390,40 @@ static void step(std::deque<std::vector<WindowState>>& from, std::deque<std::vec
             WindowState current;
             if (getWindowState(s.window, current)) now.push_back(current);
         }
-        if (now.empty()) continue;
+        if (now.empty()) {
+            LOG("Skipping a step whose windows were all closed");
+            continue;
+        }
 
         pushBounded(to, now);
-        for (const auto& s : saved) restoreWindowState(s);
+        size_t restored = 0;
+        for (const auto& s : saved) restored += restoreWindowState(s) ? 1 : 0;
+        LOG("Restored %zu of %zu window(s)", restored, saved.size());
         return;
     }
 }
 
-static void undo() { step(g_undo, g_redo); }
-static void redo() { step(g_redo, g_undo); }
+static void undo() {
+    LOG("Undo: %zu step(s) to undo, %zu to redo", g_undo.size(), g_redo.size());
+    if (g_undo.empty()) LOG("Undo: nothing to undo (history is empty, e.g. after a restart)");
+    step(g_undo, g_redo);
+}
+
+static void redo() {
+    LOG("Redo: %zu step(s) to redo, %zu to undo", g_redo.size(), g_undo.size());
+    if (g_redo.empty()) LOG("Redo: nothing to redo (any new action clears it)");
+    step(g_redo, g_undo);
+}
+
+static const char *actionName(Action action) {
+    for (const auto& entry : kActionNames) {
+        if (entry.second == action) return entry.first.c_str();
+    }
+    return "none";
+}
 
 static void runAction(Action action) {
+    LOG("Hotkey: %{public}s", actionName(action));
     // "Split brings back what hide hid" only applies right after a hide.
     if (action != Action::Split) {
         g_lastHide.clear();
