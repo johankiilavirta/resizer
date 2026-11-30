@@ -45,22 +45,28 @@ struct Keybinding: Codable, Equatable {
         keycode == other.keycode && cgEventFlags == other.cgEventFlags
     }
 
-    // Human-readable display string
-    var displayString: String {
-        var parts: [String] = []
+    // Shift + , / . is shown as < / > instead of a separate Shift
+    var shiftShownAsSymbol: Bool {
+        modifiers.contains { $0.lowercased() == "shift" } &&
+            (keycode == kVK_ANSI_Comma || keycode == kVK_ANSI_Period)
+    }
 
-        for mod in modifiers {
+    // Modifier symbols to show, in order
+    var modifierSymbols: [String] {
+        modifiers.compactMap { mod in
             switch mod.lowercased() {
-            case "control", "ctrl": parts.append("^")
-            case "command", "cmd": parts.append("Cmd")
-            case "option", "alt": parts.append("Opt")
-            case "shift": parts.append("Shift")
-            default: break
+            case "control", "ctrl": return "^"
+            case "command", "cmd": return "Cmd"
+            case "option", "alt": return "Opt"
+            case "shift": return shiftShownAsSymbol ? nil : "Shift"
+            default: return nil
             }
         }
+    }
 
-        parts.append(keycodeName)
-        return parts.joined(separator: "+")
+    // Human-readable display string
+    var displayString: String {
+        (modifierSymbols + [keycodeName]).joined(separator: "+")
     }
 
     // Get key name from keycode
@@ -76,8 +82,8 @@ struct Keybinding: Codable, Equatable {
         case kVK_Delete: return "Delete"
         case kVK_Escape: return "Esc"
         case kVK_ANSI_Slash: return "/"
-        case kVK_ANSI_Comma: return ","
-        case kVK_ANSI_Period: return "."
+        case kVK_ANSI_Comma: return shiftShownAsSymbol ? "<" : ","
+        case kVK_ANSI_Period: return shiftShownAsSymbol ? ">" : "."
         case kVK_ANSI_Semicolon: return ";"
         case kVK_ANSI_Quote: return "'"
         case kVK_ANSI_LeftBracket: return "["
@@ -181,8 +187,8 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .split: return Keybinding(keycode: kVK_UpArrow, modifiers: ["control", "command"])
         case .hide: return Keybinding(keycode: kVK_DownArrow, modifiers: ["control", "command"])
         case .fullscreen: return Keybinding(keycode: kVK_Return, modifiers: ["control", "command"])
-        case .undo: return Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "command"])   // the < key
-        case .redo: return Keybinding(keycode: kVK_ANSI_Period, modifiers: ["control", "command"])  // the > key
+        case .undo: return Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "command", "shift"])   // <
+        case .redo: return Keybinding(keycode: kVK_ANSI_Period, modifiers: ["control", "command", "shift"])  // >
         }
     }
 }

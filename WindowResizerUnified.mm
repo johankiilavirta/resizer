@@ -56,8 +56,8 @@ static std::map<Action, Keybinding> defaultKeybindings() {
         {Action::Split, {126, mods}},        // Up arrow
         {Action::Hide, {125, mods}},         // Down arrow
         {Action::Fullscreen, {36, mods}},    // Return
-        {Action::Undo, {43, mods}},          // , (the < key)
-        {Action::Redo, {47, mods}},          // . (the > key)
+        {Action::Undo, {43, mods | kCGEventFlagMaskShift}},  // <  (Shift + ,)
+        {Action::Redo, {47, mods | kCGEventFlagMaskShift}},  // >  (Shift + .)
     };
 }
 

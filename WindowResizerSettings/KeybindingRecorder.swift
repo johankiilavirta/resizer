@@ -23,7 +23,7 @@ struct KeybindingButton: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(message == nil ? Color.orange : Color.red)
                 } else {
-                    ForEach(modifierSymbols, id: \.self) { symbol in
+                    ForEach(keybinding.modifierSymbols, id: \.self) { symbol in
                         keyCap(symbol)
                     }
                     keyCap(keybinding.keycodeName)
@@ -71,17 +71,6 @@ struct KeybindingButton: View {
             .clipShape(RoundedRectangle(cornerRadius: 4))
     }
 
-    private var modifierSymbols: [String] {
-        keybinding.modifiers.compactMap { mod in
-            switch mod.lowercased() {
-            case "control", "ctrl": return "^"
-            case "command", "cmd": return "Cmd"
-            case "option", "alt": return "Opt"
-            case "shift": return "Shift"
-            default: return nil
-            }
-        }
-    }
 }
 
 // MARK: - Pausing the background service while recording
