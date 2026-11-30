@@ -28,7 +28,7 @@ struct KeybindingSettingsView: View {
             // Footer with reset button
             footerView
         }
-        .frame(width: 340, height: 380)
+        .frame(width: 340, height: 420)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .confirmationDialog(

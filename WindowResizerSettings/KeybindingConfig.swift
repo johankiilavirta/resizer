@@ -76,6 +76,16 @@ struct Keybinding: Codable, Equatable {
         case kVK_Delete: return "Delete"
         case kVK_Escape: return "Esc"
         case kVK_ANSI_Slash: return "/"
+        case kVK_ANSI_Comma: return ","
+        case kVK_ANSI_Period: return "."
+        case kVK_ANSI_Semicolon: return ";"
+        case kVK_ANSI_Quote: return "'"
+        case kVK_ANSI_LeftBracket: return "["
+        case kVK_ANSI_RightBracket: return "]"
+        case kVK_ANSI_Backslash: return "\\"
+        case kVK_ANSI_Minus: return "-"
+        case kVK_ANSI_Equal: return "="
+        case kVK_ANSI_Grave: return "`"
         case kVK_ANSI_A: return "A"
         case kVK_ANSI_B: return "B"
         case kVK_ANSI_C: return "C"
@@ -138,6 +148,7 @@ enum KeybindingAction: String, CaseIterable, Codable {
     case hide = "hide"
     case fullscreen = "fullscreen"
     case undo = "undo"
+    case redo = "redo"
 
     var displayName: String {
         switch self {
@@ -147,6 +158,7 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .hide: return "Hide Window"
         case .fullscreen: return "Fullscreen"
         case .undo: return "Undo"
+        case .redo: return "Redo"
         }
     }
 
@@ -158,6 +170,7 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .hide: return "eye.slash"
         case .fullscreen: return "rectangle.fill"
         case .undo: return "arrow.uturn.backward"
+        case .redo: return "arrow.uturn.forward"
         }
     }
 
@@ -168,7 +181,8 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .split: return Keybinding(keycode: kVK_UpArrow, modifiers: ["control", "command"])
         case .hide: return Keybinding(keycode: kVK_DownArrow, modifiers: ["control", "command"])
         case .fullscreen: return Keybinding(keycode: kVK_Return, modifiers: ["control", "command"])
-        case .undo: return Keybinding(keycode: kVK_ANSI_Slash, modifiers: ["control", "command"])
+        case .undo: return Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "command"])   // the < key
+        case .redo: return Keybinding(keycode: kVK_ANSI_Period, modifiers: ["control", "command"])  // the > key
         }
     }
 }
@@ -187,7 +201,15 @@ struct KeybindingConfigData: Codable {
     }
 
     func binding(for action: KeybindingAction) -> Keybinding {
-        return keybindings[action.rawValue] ?? action.defaultKeybinding
+        if let binding = keybindings[action.rawValue] {
+            return binding
+        }
+        // Configs from before redo existed: redo = the . key with your undo's
+        // modifiers (matches what the background service does).
+        if action == .redo, let undo = keybindings[KeybindingAction.undo.rawValue] {
+            return Keybinding(keycode: kVK_ANSI_Period, modifiers: undo.modifiers)
+        }
+        return action.defaultKeybinding
     }
 
     mutating func setBinding(_ binding: Keybinding, for action: KeybindingAction) {

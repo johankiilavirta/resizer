@@ -43,7 +43,10 @@ Ctrl+Cmd+Up     : Split your last 2 windows side-by-side
 Ctrl+Cmd+Down   : Hide the current app; if you're in a window from the last
                   split, hide both apps of that split
 Ctrl+Cmd+Enter  : Resize to FULLSCREEN (visible area, Dock stays visible)
-Ctrl+Cmd+/      : UNDO; press again to go further back (up to 20 steps)
+Ctrl+Cmd+,      : UNDO (the < key); press again to go further back (20 steps)
+Ctrl+Cmd+.      : REDO (the > key) what you undid; cleared by any new action
+                  If your config has no redo entry, redo = the . key with
+                  your undo shortcut's modifiers.
 
 Windows are placed on the display they're currently on.
 Shortcuts are consumed, so the frontmost app doesn't also receive them.
@@ -64,7 +67,8 @@ Or edit ~/.config/windowresizer/config.json by hand:
     "split":       { "keycode": 126, "modifiers": ["control", "command"] },
     "hide":        { "keycode": 125, "modifiers": ["control", "command"] },
     "fullscreen":  { "keycode": 36,  "modifiers": ["control", "command"] },
-    "undo":        { "keycode": 44,  "modifiers": ["control", "command"] }
+    "undo":        { "keycode": 43,  "modifiers": ["control", "command"] },
+    "redo":        { "keycode": 47,  "modifiers": ["control", "command"] }
   }
 }
 
@@ -74,7 +78,7 @@ their defaults.
 
 KEY CODES
 ---------
-Left=123  Right=124  Up=126  Down=125  Enter=36  Space=49  /=44
+Left=123  Right=124  Up=126  Down=125  Enter=36  Space=49  /=44  ,=43  .=47
 
 
 PERMISSIONS

@@ -26,7 +26,7 @@ static NSString *const kRecordingStoppedNotification = @"com.windowresizer.recor
 // ===============================
 // Actions & keybindings
 // ===============================
-enum class Action { None, ResizeLeft, ResizeRight, Split, Hide, Fullscreen, Undo };
+enum class Action { None, ResizeLeft, ResizeRight, Split, Hide, Fullscreen, Undo, Redo };
 
 struct Keybinding {
     int keycode;
@@ -40,6 +40,7 @@ static const std::vector<std::pair<std::string, Action>> kActionNames = {
     {"hide", Action::Hide},
     {"fullscreen", Action::Fullscreen},
     {"undo", Action::Undo},
+    {"redo", Action::Redo},
 };
 
 static const CGEventFlags kModifierMask =
@@ -55,7 +56,8 @@ static std::map<Action, Keybinding> defaultKeybindings() {
         {Action::Split, {126, mods}},        // Up arrow
         {Action::Hide, {125, mods}},         // Down arrow
         {Action::Fullscreen, {36, mods}},    // Return
-        {Action::Undo, {44, mods}},          // /
+        {Action::Undo, {43, mods}},          // , (the < key)
+        {Action::Redo, {47, mods}},          // . (the > key)
     };
 }
 
@@ -69,6 +71,7 @@ static NSString *configPath() {
 
 static void loadKeybindings() {
     std::map<Action, Keybinding> bindings = defaultKeybindings();
+    bool configHasRedo = false;
 
     NSData *data = [NSData dataWithContentsOfFile:configPath()];
     if (data) {
@@ -99,8 +102,14 @@ static void loadKeybindings() {
                     else if ([mod isEqualToString:@"shift"]) flags |= kCGEventFlagMaskShift;
                 }
                 bindings[entry.second] = {keycode.intValue, flags};
+                if (entry.second == Action::Redo) configHasRedo = true;
             }
         }
+    }
+
+    // Configs from before redo existed: redo = the . key with your undo's modifiers.
+    if (!configHasRedo) {
+        bindings[Action::Redo] = {47, bindings[Action::Undo].modifiers};
     }
 
     g_keybindings = bindings;
@@ -159,6 +168,7 @@ static const size_t kMaxUndo = 20;
 
 static std::deque<Window> g_recentWindows;           // most recently focused first, no duplicates
 static std::deque<std::vector<WindowState>> g_undo;  // most recent first
+static std::deque<std::vector<WindowState>> g_redo;  // most recent first; cleared by any new action
 static std::vector<Window> g_lastSplit;              // {left, right} from the last split
 static std::vector<WindowState> g_lastHide;          // what the last hide hid, for split to bring back
 static Window g_lastHideFocus;                       // the window you were in when you hid them
@@ -233,15 +243,21 @@ static void observeApp(pid_t pid) {
 // ===============================
 // Window actions (main thread only)
 // ===============================
+static void pushBounded(std::deque<std::vector<WindowState>>& stack, const std::vector<WindowState>& states) {
+    if (states.empty()) return;
+    stack.push_front(states);
+    if (stack.size() > kMaxUndo) stack.pop_back();
+}
+
+// Called by every action before it changes anything.
 static void pushUndo(const std::vector<Window>& windows) {
     std::vector<WindowState> states;
     for (const auto& w : windows) {
         WindowState s;
         if (getWindowState(w, s)) states.push_back(s);
     }
-    if (states.empty()) return;
-    g_undo.push_front(states);
-    if (g_undo.size() > kMaxUndo) g_undo.pop_back();
+    pushBounded(g_undo, states);
+    g_redo.clear();  // a new action starts a new history branch
 }
 
 static void place(Placement p) {
@@ -350,13 +366,29 @@ static void hide() {
     g_lastHideFocus = current;
 }
 
-// Real multi-level undo: each press goes one step further back.
-static void undo() {
-    if (g_undo.empty()) return;
-    std::vector<WindowState> states = g_undo.front();
-    g_undo.pop_front();
-    for (const auto& s : states) restoreWindowState(s);
+// Move one step from `from` to `to`: remember where the windows are now (so
+// the step can be reversed), then put them back where they were. Steps whose
+// windows have all been closed are skipped.
+static void step(std::deque<std::vector<WindowState>>& from, std::deque<std::vector<WindowState>>& to) {
+    while (!from.empty()) {
+        std::vector<WindowState> saved = from.front();
+        from.pop_front();
+
+        std::vector<WindowState> now;
+        for (const auto& s : saved) {
+            WindowState current;
+            if (getWindowState(s.window, current)) now.push_back(current);
+        }
+        if (now.empty()) continue;
+
+        pushBounded(to, now);
+        for (const auto& s : saved) restoreWindowState(s);
+        return;
+    }
 }
+
+static void undo() { step(g_undo, g_redo); }
+static void redo() { step(g_redo, g_undo); }
 
 static void runAction(Action action) {
     // "Split brings back what hide hid" only applies right after a hide.
@@ -372,6 +404,7 @@ static void runAction(Action action) {
         case Action::Split: split(); break;
         case Action::Hide: hide(); break;
         case Action::Undo: undo(); break;
+        case Action::Redo: redo(); break;
         case Action::None: break;
     }
 }
