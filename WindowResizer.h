@@ -2,7 +2,9 @@
 #define WINDOW_RESIZER_H
 
 #include <ApplicationServices/ApplicationServices.h>
+#include <string>
 #include <utility>
+#include <vector>
 
 // Owning, copyable reference to an AXUIElement. Two refs are equal when they
 // point at the same UI element (CFEqual), which is how windows are identified.
@@ -77,5 +79,16 @@ bool restoreWindowState(const WindowState& s);
 bool isAppHidden(pid_t pid);
 bool hideApp(pid_t pid);
 bool unhideApp(pid_t pid);
+
+// ---- Window picker support ----
+// Focused window of the frontmost app (empty if it's one of our own apps).
+Window frontmostWindow();
+// Window title via Accessibility (no Screen Recording permission needed).
+std::string windowTitle(const Window& w);
+// Unhide / unminimize if needed, then focus it. Size and position are kept.
+bool bringToFront(const Window& w);
+// Standard windows of regular apps: on-screen ones front to back, then
+// minimized windows and windows of hidden apps. At most `limit`.
+std::vector<Window> windowsFrontToBack(size_t limit);
 
 #endif

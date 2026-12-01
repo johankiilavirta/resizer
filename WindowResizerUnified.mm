@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <os/log.h>
 #include "WindowResizer.h"
+#include "WindowPicker.h"
 
 // Unlike NSLog, these show their arguments in Console / `log show`
 // (NSLog redacts strings as <private>). View with:
@@ -58,6 +59,25 @@ static const CGEventFlags kModifierMask =
 
 static std::map<Action, Keybinding> g_keybindings;
 
+// Window picker: press this modifier chord to open it, then 1-9 to pick.
+static bool g_pickerEnabled = true;
+static CGEventFlags g_pickerModifiers = 0;
+static const CGEventFlags kDefaultPickerModifiers =
+    kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+
+static CGEventFlags parseModifierList(NSArray *mods) {
+    CGEventFlags flags = 0;
+    for (id m in mods) {
+        if (![m isKindOfClass:[NSString class]]) continue;
+        NSString *mod = [m lowercaseString];
+        if ([mod isEqualToString:@"control"] || [mod isEqualToString:@"ctrl"]) flags |= kCGEventFlagMaskControl;
+        else if ([mod isEqualToString:@"command"] || [mod isEqualToString:@"cmd"]) flags |= kCGEventFlagMaskCommand;
+        else if ([mod isEqualToString:@"option"] || [mod isEqualToString:@"alt"]) flags |= kCGEventFlagMaskAlternate;
+        else if ([mod isEqualToString:@"shift"]) flags |= kCGEventFlagMaskShift;
+    }
+    return flags;
+}
+
 static std::map<Action, Keybinding> defaultKeybindings() {
     const CGEventFlags mods = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
     return {
@@ -83,6 +103,8 @@ static NSString *configPath() {
 static void loadKeybindings() {
     std::map<Action, Keybinding> bindings = defaultKeybindings();
     bool configHasRedo = false;
+    bool pickerEnabled = true;
+    CGEventFlags pickerModifiers = kDefaultPickerModifiers;
 
     NSData *data = [NSData dataWithContentsOfFile:configPath()];
     if (data) {
@@ -94,6 +116,11 @@ static void loadKeybindings() {
             // The settings app writes {"keybindings": {...}}; also accept the
             // bindings at the top level, as older READMEs showed.
             NSDictionary *dict = root;
+            NSDictionary *picker = dict[@"windowPicker"];
+            if ([picker isKindOfClass:[NSDictionary class]]) {
+                if ([picker[@"enabled"] isKindOfClass:[NSNumber class]]) pickerEnabled = [picker[@"enabled"] boolValue];
+                if ([picker[@"modifiers"] isKindOfClass:[NSArray class]]) pickerModifiers = parseModifierList(picker[@"modifiers"]);
+            }
             if ([dict[@"keybindings"] isKindOfClass:[NSDictionary class]]) dict = dict[@"keybindings"];
 
             for (const auto& entry : kActionNames) {
@@ -103,16 +130,7 @@ static void loadKeybindings() {
                 NSArray *mods = b[@"modifiers"];
                 if (![keycode isKindOfClass:[NSNumber class]] || ![mods isKindOfClass:[NSArray class]]) continue;
 
-                CGEventFlags flags = 0;
-                for (id m in mods) {
-                    if (![m isKindOfClass:[NSString class]]) continue;
-                    NSString *mod = [m lowercaseString];
-                    if ([mod isEqualToString:@"control"] || [mod isEqualToString:@"ctrl"]) flags |= kCGEventFlagMaskControl;
-                    else if ([mod isEqualToString:@"command"] || [mod isEqualToString:@"cmd"]) flags |= kCGEventFlagMaskCommand;
-                    else if ([mod isEqualToString:@"option"] || [mod isEqualToString:@"alt"]) flags |= kCGEventFlagMaskAlternate;
-                    else if ([mod isEqualToString:@"shift"]) flags |= kCGEventFlagMaskShift;
-                }
-                bindings[entry.second] = {keycode.intValue, flags};
+                bindings[entry.second] = {keycode.intValue, parseModifierList(mods)};
                 if (entry.second == Action::Redo) configHasRedo = true;
             }
         }
@@ -124,6 +142,10 @@ static void loadKeybindings() {
     }
 
     g_keybindings = bindings;
+    g_pickerEnabled = pickerEnabled;
+    g_pickerModifiers = pickerModifiers ? pickerModifiers : kDefaultPickerModifiers;
+    LOG("Window picker: %{public}s, modifiers=0x%llx", g_pickerEnabled ? "on" : "off",
+        (unsigned long long)g_pickerModifiers);
     for (const auto& entry : kActionNames) {
         const Keybinding& kb = g_keybindings[entry.second];
         NSLog(@"[Config] %s -> keycode=%d modifiers=0x%llx", entry.first.c_str(), kb.keycode,
@@ -443,6 +465,57 @@ static void runAction(Action action) {
 }
 
 // ===============================
+// Window picker
+// ===============================
+static WindowPicker *g_picker = nil;
+static bool g_pickerKeysReleased = false;  // all modifiers let go since the picker opened
+
+static void pickWindow(const Window& w) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
+    LOG("Picker: bringing %{public}@ forward", app.localizedName);
+    g_lastHide.clear();
+    g_lastHideFocus = Window();
+    bringToFront(w);
+}
+
+static int digitForKeycode(int keycode) {
+    switch (keycode) {
+        case 18: return 1; case 19: return 2; case 20: return 3;
+        case 21: return 4; case 23: return 5; case 22: return 6;
+        case 26: return 7; case 28: return 8; case 25: return 9;
+        default: return 0;
+    }
+}
+
+static bool pickerModifiersHeld(CGEventFlags flags) {
+    return g_pickerEnabled && g_pickerModifiers && (flags & kModifierMask) == g_pickerModifiers;
+}
+
+// The picker opens as soon as the chord is pressed and stays open after it's
+// released. Once everything has been let go, pressing your shortcut modifiers
+// (e.g. Ctrl+Opt) again closes it; so does Esc or clicking outside it.
+static void modifiersChanged(CGEventFlags flags) {
+    CGEventFlags mods = flags & kModifierMask;
+
+    if (!g_picker.visible) {
+        if (pickerModifiersHeld(flags)) {
+            [g_picker show];
+            g_pickerKeysReleased = false;
+        }
+        return;
+    }
+
+    if (mods == 0) {
+        g_pickerKeysReleased = true;
+        return;
+    }
+    CGEventFlags closeMods = g_keybindings[Action::ResizeLeft].modifiers;
+    if (g_pickerKeysReleased && closeMods && (mods & closeMods) == closeMods) {
+        [g_picker hide];
+    }
+}
+
+// ===============================
 // Keyboard event tap
 // ===============================
 static CFMachPortRef g_eventTap = nullptr;
@@ -454,18 +527,55 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
         if (g_eventTap) CGEventTapEnable(g_eventTap, true);
         return event;
     }
-    if (type != kCGEventKeyDown) return event;
     if (CFAbsoluteTimeGetCurrent() < g_pausedUntil) return event;
 
-    int keycode = (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    Action action = matchAction(keycode, CGEventGetFlags(event));
-    if (action == Action::None) return event;
-
-    // Holding the keys down shouldn't repeat the action.
-    if (!CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) {
-        dispatch_async(dispatch_get_main_queue(), ^{ runAction(action); });
+    if (type == kCGEventFlagsChanged) {
+        modifiersChanged(CGEventGetFlags(event));
+        return event;
     }
-    return nullptr;  // swallow the hotkey so the frontmost app doesn't also get it
+    if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) {
+        // Clicking anywhere outside the picker closes it.
+        if (g_picker.visible && ![g_picker containsGlobalPoint:CGEventGetLocation(event)]) [g_picker hide];
+        return event;
+    }
+    if (type != kCGEventKeyDown) return event;
+
+    int keycode = (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    CGEventFlags flags = CGEventGetFlags(event);
+    bool autorepeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
+
+    Action action = matchAction(keycode, flags);
+    if (action != Action::None) {
+        if (g_picker.visible) [g_picker hide];
+        // Holding the keys down shouldn't repeat the action.
+        if (!autorepeat) {
+            dispatch_async(dispatch_get_main_queue(), ^{ runAction(action); });
+        }
+        return nullptr;  // swallow the hotkey so the frontmost app doesn't also get it
+    }
+
+    // Window picker: 1-9 while it's open (any modifiers), or chord + 1-9 directly.
+    int digit = digitForKeycode(keycode);
+    if (digit && (g_picker.visible || pickerModifiersHeld(flags))) {
+        if (!autorepeat) {
+            Window target = [g_picker windowForNumber:digit];  // resolve now, while the list is on screen
+            if (target) {
+                [g_picker hide];
+                dispatch_async(dispatch_get_main_queue(), ^{ pickWindow(target); });
+            } else {
+                NSBeep();  // no window with that number
+            }
+        }
+        return nullptr;
+    }
+
+    if (g_picker.visible) {
+        // Esc closes it. Any other key (e.g. another app's Ctrl+Opt+Cmd
+        // shortcut, or just typing) closes it and goes through as normal.
+        [g_picker hide];
+        if (keycode == 53) return nullptr;
+    }
+    return event;
 }
 
 // ===============================
@@ -480,6 +590,8 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
+    g_picker = [[WindowPicker alloc] init];
+    g_picker.onPick = ^(const Window& w) { pickWindow(w); };
     loadKeybindings();
     startConfigWatcher();
 
@@ -513,7 +625,9 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
     }
 
     g_eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-                                  CGEventMaskBit(kCGEventKeyDown), eventCallback, nullptr);
+                                  CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventFlagsChanged) |
+                                      CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown),
+                                  eventCallback, nullptr);
     if (!g_eventTap) {
         NSLog(@"Could not create event tap yet, retrying");
         [self performSelector:@selector(waitForAccessibilityThenStart) withObject:nil afterDelay:2.0];

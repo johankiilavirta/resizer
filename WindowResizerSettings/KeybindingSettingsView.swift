@@ -25,10 +25,15 @@ struct KeybindingSettingsView: View {
             Divider()
                 .opacity(0.5)
 
+            windowPickerRow
+
+            Divider()
+                .opacity(0.5)
+
             // Footer with reset button
             footerView
         }
-        .frame(width: 340, height: 420)
+        .frame(width: 340, height: 480)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .confirmationDialog(
@@ -60,6 +65,35 @@ struct KeybindingSettingsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    private var windowPickerRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "rectangle.stack")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Window Picker")
+                    .font(.system(size: 13, weight: .medium))
+                Text("Press \(configManager.windowPickerShortcut), then 1–9")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { configManager.windowPickerEnabled },
+                set: { configManager.windowPickerEnabled = $0 }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .labelsHidden()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 
     private var footerView: some View {

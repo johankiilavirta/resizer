@@ -35,7 +35,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 clang++ -std=c++17 -fobjc-arc -O2 -Wall \
     -framework Foundation -framework Cocoa -framework ApplicationServices -framework CoreServices \
     -o "$APP_DIR/Contents/MacOS/WindowResizer" \
-    WindowResizerUnified.mm WindowResizer.mm
+    WindowResizerUnified.mm WindowResizer.mm WindowPicker.mm
 
 cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -3,6 +3,8 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <cmath>
+#include <map>
+#include <unistd.h>
 #include <os/log.h>
 #include "WindowResizer.h"
 
@@ -291,4 +293,119 @@ bool restoreWindowState(const WindowState& s) {
         raiseWindow(s.window);
     }
     return ok;
+}
+
+// ===============================
+// Window picker support
+// ===============================
+// Private but long-stable HIServices call (used by Rectangle, AltTab, yabai)
+// that maps an AX window to its CGWindowID, so AX windows can be put in the
+// on-screen stacking order.
+extern "C" AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *identifier);
+
+static bool isOwnProcess(pid_t pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    return pid == getpid() || [app.bundleIdentifier hasPrefix:@"com.windowresizer."];
+}
+
+Window frontmostWindow() {
+    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    if (!front || isOwnProcess(front.processIdentifier)) return Window();
+    return focusedWindowOfApp(front.processIdentifier);
+}
+
+std::string windowTitle(const Window& w) {
+    NSString *title = nil;
+    if (!w || !copyString(w.element.get(), kAXTitleAttribute, &title)) return "";
+    return title.UTF8String ?: "";
+}
+
+bool bringToFront(const Window& w) {
+    if (!isWindowAlive(w)) return false;
+    unhideApp(w.pid);
+
+    CFTypeRef minimized = nullptr;
+    if (AXUIElementCopyAttributeValue(w.element.get(), kAXMinimizedAttribute, &minimized) == kAXErrorSuccess && minimized) {
+        if (CFEqual(minimized, kCFBooleanTrue)) {
+            AXUIElementSetAttributeValue(w.element.get(), kAXMinimizedAttribute, kCFBooleanFalse);
+        }
+        CFRelease(minimized);
+    }
+
+    focusWindow(w);
+    return true;
+}
+
+static std::vector<Window> standardWindowsOfApp(pid_t pid) {
+    std::vector<Window> result;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return result;
+    CFTypeRef windows = nullptr;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &windows) == kAXErrorSuccess && windows) {
+        if (CFGetTypeID(windows) == CFArrayGetTypeID()) {
+            CFArrayRef array = (CFArrayRef)windows;
+            for (CFIndex i = 0; i < CFArrayGetCount(array); i++) {
+                Window w = windowFromElement((AXUIElementRef)CFArrayGetValueAtIndex(array, i));
+                if (w) result.push_back(w);
+            }
+        }
+        CFRelease(windows);
+    }
+    CFRelease(app);
+    return result;
+}
+
+static bool contains(const std::vector<Window>& list, const Window& w) {
+    for (const auto& x : list) {
+        if (x == w) return true;
+    }
+    return false;
+}
+
+std::vector<Window> windowsFrontToBack(size_t limit) {
+    std::vector<Window> result;
+    std::map<pid_t, std::vector<Window>> byApp;
+
+    auto isRegularApp = [](pid_t pid) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        return app && app.activationPolicy == NSApplicationActivationPolicyRegular && !isOwnProcess(pid);
+    };
+
+    // 1. On-screen windows in stacking order (front first).
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    if (list) {
+        for (NSDictionary *info in (__bridge NSArray *)list) {
+            if (result.size() >= limit) break;
+            if ([info[(id)kCGWindowLayer] intValue] != 0) continue;
+            pid_t pid = [info[(id)kCGWindowOwnerPID] intValue];
+            CGWindowID windowID = [info[(id)kCGWindowNumber] unsignedIntValue];
+            if (!isRegularApp(pid)) continue;
+
+            auto it = byApp.find(pid);
+            if (it == byApp.end()) it = byApp.emplace(pid, standardWindowsOfApp(pid)).first;
+            for (const auto& w : it->second) {
+                CGWindowID id = 0;
+                if (_AXUIElementGetWindow(w.element.get(), &id) == kAXErrorSuccess && id == windowID) {
+                    if (!contains(result, w)) result.push_back(w);
+                    break;
+                }
+            }
+        }
+        CFRelease(list);
+    }
+
+    // 2. Windows that aren't on screen: minimized ones and those of hidden apps.
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+        if (result.size() >= limit) break;
+        pid_t pid = app.processIdentifier;
+        if (!isRegularApp(pid)) continue;
+        auto it = byApp.find(pid);
+        if (it == byApp.end()) it = byApp.emplace(pid, standardWindowsOfApp(pid)).first;
+        for (const auto& w : it->second) {
+            if (result.size() >= limit) break;
+            if (!contains(result, w)) result.push_back(w);
+        }
+    }
+    return result;
 }

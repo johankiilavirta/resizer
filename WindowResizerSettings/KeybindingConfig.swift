@@ -193,10 +193,20 @@ enum KeybindingAction: String, CaseIterable, Codable {
     }
 }
 
+// MARK: - Window Picker
+
+struct WindowPickerConfig: Codable, Equatable {
+    var enabled: Bool? = nil
+    var modifiers: [String]? = nil  // default: control + option + command
+
+    static let defaultModifiers = ["control", "option", "command"]
+}
+
 // MARK: - Config Container
 
 struct KeybindingConfigData: Codable {
     var keybindings: [String: Keybinding]
+    var windowPicker: WindowPickerConfig?
 
     static var defaults: KeybindingConfigData {
         var bindings: [String: Keybinding] = [:]
@@ -280,6 +290,21 @@ class KeybindingConfigManager: ObservableObject {
 
     func resetToDefaults() {
         config = .defaults
+    }
+
+    var windowPickerEnabled: Bool {
+        get { config.windowPicker?.enabled ?? true }
+        set {
+            var picker = config.windowPicker ?? WindowPickerConfig()
+            picker.enabled = newValue
+            config.windowPicker = picker
+        }
+    }
+
+    // e.g. "^ Opt Cmd"
+    var windowPickerShortcut: String {
+        let mods = config.windowPicker?.modifiers ?? WindowPickerConfig.defaultModifiers
+        return Keybinding(keycode: -1, modifiers: mods).modifierSymbols.joined(separator: " ")
     }
 
     func binding(for action: KeybindingAction) -> Keybinding {

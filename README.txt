@@ -48,6 +48,17 @@ Ctrl+Cmd+.      : REDO (the > key, no Shift); cleared by any new action
                   If your config has no redo entry, redo = the . key with
                   your undo shortcut's modifiers.
 
+WINDOW PICKER
+Ctrl+Opt+Cmd    : Open the window picker (stays open after you let go).
+                  It lists your current window and up to 9 others, front-most
+                  first (minimized and hidden ones last).
+  1-9           : Bring that window forward and focus it, same size and place
+  Esc / Ctrl+Opt again / click outside : close it
+Ctrl+Opt+Cmd+1-9: Switch directly without looking at the picker.
+Turn it off in the settings panel, or in config.json:
+  "windowPicker": { "enabled": false }
+Use other modifiers with "windowPicker": { "modifiers": ["control", "shift"] }
+
 Windows are placed on the display they're currently on.
 Shortcuts are consumed, so the frontmost app doesn't also receive them.
 
@@ -110,6 +121,7 @@ WindowResizerSettings/   - Settings app source (SwiftUI menu bar panel)
   ├── KeybindingConfig.swift           - Config file management
   └── KeybindingRecorder.swift         - Keyboard shortcut capture
 WindowResizer.mm         - Window resizing implementation
+WindowPicker.mm          - Window picker panel
 WindowResizer.h          - Library header
 build.sh                 - Build script
 create-signing-identity.sh - One-time local signing certificate setup
