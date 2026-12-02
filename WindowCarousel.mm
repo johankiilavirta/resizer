@@ -1,0 +1,551 @@
+// WindowCarousel.mm - non-activating strip of app cards; arrows to choose, Return to switch.
+#import "WindowCarousel.h"
+#import <QuartzCore/QuartzCore.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <vector>
+
+static const size_t kMaxWindows = 60;
+static const NSInteger kMaxSlots = 7;        // cards visible at once (odd, so one sits in the middle)
+static const CGFloat kSlotWidth = 262;
+static const CGFloat kCardMaxWidth = 216;
+static const CGFloat kCardMaxHeight = 144;
+static const CGFloat kCaptureScale = 2;      // capture at 2x the card size, for Retina
+static const uint64_t kPreviewRetention = 5 * NSEC_PER_SEC;
+static const CGFloat kStackOffset = 13;      // how far each window behind peeks out
+static const NSInteger kMaxStackBehind = 2;
+static const CGFloat kUnselectedScale = 0.86;
+static const CGFloat kLabelHeight = 22;
+static const CGFloat kLabelGap = 10;
+static const CGFloat kGroupHeight = kLabelHeight + kLabelGap + kCardMaxHeight + kStackOffset * kMaxStackBehind;
+static const CGFloat kPadding = 16;
+static const CGFloat kMinPanelWidth = 440;
+
+struct CarouselWindow {
+    Window window;
+    CGWindowID number = 0;
+    NSString *title;
+    CGSize size;
+    bool minimized;
+};
+
+struct CarouselApp {
+    pid_t pid = 0;
+    NSString *name;
+    NSImage *icon;
+    bool hidden = false;
+    std::vector<CarouselWindow> windows;
+    NSInteger selected = 0;   // window shown on top of the stack
+    NSInteger offset = 0;     // slot relative to the middle, as last laid out
+    NSView *view;
+};
+
+// ===============================
+// Views
+// ===============================
+@interface CarouselGroupView : NSView
+@property (nonatomic) NSInteger index;
+@property (nonatomic, copy) void (^onClick)(NSInteger index);
+@end
+
+@implementation CarouselGroupView
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+
+// Take clicks on the cards and labels too.
+- (NSView *)hitTest:(NSPoint)point {
+    return NSPointInRect([self convertPoint:point fromView:self.superview], self.bounds) ? self : nil;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    if (self.onClick) self.onClick(self.index);
+}
+@end
+
+static NSView *layerView(NSRect frame, NSColor *fill, NSColor *border, CGFloat borderWidth, CGFloat radius) {
+    NSView *v = [[NSView alloc] initWithFrame:frame];
+    v.wantsLayer = YES;
+    v.layer.cornerRadius = radius;
+    v.layer.backgroundColor = fill.CGColor;
+    v.layer.borderColor = border.CGColor;
+    v.layer.borderWidth = borderWidth;
+    return v;
+}
+
+static NSTextField *label(NSString *text, NSFont *font, NSColor *color) {
+    NSTextField *l = [NSTextField labelWithString:text ?: @""];
+    l.font = font;
+    l.textColor = color;
+    l.usesSingleLineMode = YES;
+    l.maximumNumberOfLines = 1;
+    return l;
+}
+
+static CGSize fittedCardSize(CGSize window, CGFloat scale) {
+    CGFloat aspect = (window.width > 0 && window.height > 0) ? window.width / window.height : 1.6;
+    aspect = MAX(0.6, MIN(aspect, 3.0));
+    CGFloat w = kCardMaxWidth, h = w / aspect;
+    if (h > kCardMaxHeight) { h = kCardMaxHeight; w = h * aspect; }
+    return CGSizeMake(round(w * scale), round(h * scale));
+}
+
+// ===============================
+// Carousel
+// ===============================
+@implementation WindowCarousel {
+    NSPanel *_panel;
+    std::vector<CarouselApp> _apps;
+    Window _current;
+    NSInteger _selectedApp;
+    NSInteger _slots;
+    CGFloat _panelWidth;
+    NSMutableDictionary<NSNumber *, NSImage *> *_previews;
+    NSUInteger _generation;
+    uint64_t _previewExpiry;  // monotonic nanoseconds, zero while open or after clearing
+}
+
+- (BOOL)isVisible {
+    return _panel != nil && _panel.isVisible;
+}
+
+- (void)refresh {
+    _apps.clear();
+    _selectedApp = 0;
+    _current = frontmostWindow();
+
+    std::vector<Window> windows = windowsFrontToBack(kMaxWindows);
+    if (_current) {
+        // The current window goes first, so its app is the one in the middle.
+        for (auto it = windows.begin(); it != windows.end(); ++it) {
+            if (*it == _current) { windows.erase(it); break; }
+        }
+        windows.insert(windows.begin(), _current);
+    }
+
+    // Group by app, keeping front-to-back order for both apps and their windows.
+    for (const Window& w : windows) {
+        CarouselApp *app = nullptr;
+        for (auto& a : _apps) {
+            if (a.pid == w.pid) { app = &a; break; }
+        }
+        if (!app) {
+            NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
+            CarouselApp a;
+            a.pid = w.pid;
+            a.name = running.localizedName ?: @"Unknown";
+            a.icon = running.icon ?: [NSImage imageNamed:NSImageNameApplicationIcon];
+            a.hidden = isAppHidden(w.pid);
+            _apps.push_back(a);
+            app = &_apps.back();
+        }
+        CarouselWindow cw;
+        cw.window = w;
+        cw.number = windowNumber(w);
+        cw.title = [NSString stringWithUTF8String:windowTitle(w).c_str()] ?: @"";
+        CGRect frame;
+        cw.size = getWindowFrame(w, frame) ? frame.size : CGSizeZero;
+        cw.minimized = isWindowMinimized(w);
+        app->windows.push_back(cw);
+    }
+}
+
+- (NSInteger)windowCount {
+    NSInteger count = 0;
+    for (const auto& a : _apps) count += (NSInteger)a.windows.size();
+    return count;
+}
+
+- (void)show {
+    if (self.isVisible) return;
+    [self refresh];
+    NSInteger count = [self windowCount];
+    if (count == 0 || (count == 1 && _current)) return;  // nothing to switch to
+    [self expireClosedPreviewsIfNeeded];
+    _previewExpiry = 0;
+    ++_generation;
+    [self prunePreviews];
+    [self buildPanel];
+    [self layoutAnimated:NO];
+    [_panel orderFrontRegardless];
+    [self capturePreviews];
+}
+
+// ---- Previews ----
+
+- (void)clearPreviews {
+    ++_generation;  // Discard outstanding captures even if previews are enabled again.
+    _previewExpiry = 0;
+    [_previews removeAllObjects];
+}
+
+- (void)expireClosedPreviewsIfNeeded {
+    if (_previewExpiry && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) >= _previewExpiry) {
+        [self clearPreviews];
+    }
+}
+
+- (void)setPreviewsEnabled:(BOOL)enabled {
+    if (_previewsEnabled == enabled) return;
+    _previewsEnabled = enabled;
+    if (!enabled) {
+        [self clearPreviews];
+        if (self.isVisible) {
+            for (NSInteger i = 0; i < (NSInteger)_apps.size(); ++i) [self rebuildGroup:i];
+        }
+    } else if (self.isVisible) {
+        [self capturePreviews];
+    }
+}
+
+- (void)prunePreviews {
+    if (!_previews) _previews = [NSMutableDictionary dictionary];
+    NSMutableSet *alive = [NSMutableSet set];
+    for (const auto& a : _apps)
+        for (const auto& w : a.windows) if (w.number) [alive addObject:@(w.number)];
+    for (NSNumber *key in _previews.allKeys)
+        if (![alive containsObject:key]) [_previews removeObjectForKey:key];
+}
+
+- (void)capturePreviews {
+    NSUInteger generation = _generation;
+    // Preflight never prompts; the service asks for the permission once at startup.
+    if (!self.previewsEnabled || !CGPreflightScreenCaptureAccess()) return;
+    if (@available(macOS 14.0, *)) {
+        NSMutableSet<NSNumber *> *wanted = [NSMutableSet set];
+        for (const auto& a : _apps)
+            for (const auto& w : a.windows) if (w.number) [wanted addObject:@(w.number)];
+
+        __weak WindowCarousel *weakSelf = self;
+        [SCShareableContent getShareableContentExcludingDesktopWindows:YES
+                                                   onScreenWindowsOnly:NO
+                                                     completionHandler:^(SCShareableContent *content, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf captureWindows:wanted inContent:content generation:generation];
+            });
+        }];
+    }
+}
+
+- (void)captureWindows:(NSSet<NSNumber *> *)wanted inContent:(SCShareableContent *)content
+            generation:(NSUInteger)generation API_AVAILABLE(macos(14.0)) {
+    if (generation != _generation || !self.isVisible || !self.previewsEnabled) return;
+    __weak WindowCarousel *weakSelf = self;
+    for (SCWindow *window in content.windows) {
+        NSNumber *number = @(window.windowID);
+        if (![wanted containsObject:number]) continue;
+
+        CGSize size = fittedCardSize(window.frame.size, kCaptureScale);
+        SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+        config.width = (size_t)size.width;
+        config.height = (size_t)size.height;
+        config.showsCursor = NO;
+        config.scalesToFit = YES;
+        config.preservesAspectRatio = YES;
+        config.ignoreShadowsSingleWindow = YES;
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+
+        [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                                  completionHandler:^(CGImageRef image, NSError *captureError) {
+            if (!image) return;  // e.g. minimized: keep the last picture, if any
+            NSImage *preview = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf storePreview:preview forWindow:number generation:generation];
+            });
+        }];
+    }
+}
+
+- (void)storePreview:(NSImage *)preview forWindow:(NSNumber *)number generation:(NSUInteger)generation {
+    [self expireClosedPreviewsIfNeeded];
+    if (generation != _generation || !self.previewsEnabled) return;
+    _previews[number] = preview;
+    if (!self.isVisible) return;
+    // The front card or one peeking out behind it may show this window.
+    for (size_t i = 0; i < _apps.size(); i++) {
+        for (const auto& w : _apps[i].windows) {
+            if (w.number == number.unsignedIntValue) { [self rebuildGroup:(NSInteger)i]; break; }
+        }
+    }
+}
+
+- (void)hide {
+    if (!_panel) return;
+    [_panel orderOut:nil];
+    _panel = nil;
+    for (auto& a : _apps) a.view = nil;
+    if (self.previewsEnabled) {
+        _previewExpiry = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + kPreviewRetention;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kPreviewRetention), dispatch_get_main_queue(), ^{
+            [self expireClosedPreviewsIfNeeded];
+        });
+    }
+}
+
+- (BOOL)containsGlobalPoint:(CGPoint)point {
+    if (!self.isVisible) return NO;
+    // Global (top-left) -> Cocoa (bottom-left) coordinates, both anchored at the primary display.
+    CGFloat primaryHeight = [NSScreen screens].firstObject.frame.size.height;
+    return NSPointInRect(NSMakePoint(point.x, primaryHeight - point.y), _panel.frame);
+}
+
+// ---- Navigation ----
+
+- (void)moveApp:(NSInteger)delta {
+    if (!self.isVisible || _apps.size() < 2) return;
+    NSInteger n = (NSInteger)_apps.size();
+    NSInteger old = _selectedApp;
+    _selectedApp = ((_selectedApp + delta) % n + n) % n;
+    [self rebuildGroup:old];
+    [self rebuildGroup:_selectedApp];
+    [self layoutAnimated:YES];
+}
+
+- (void)moveWindow:(NSInteger)delta {
+    if (!self.isVisible || _apps.empty()) return;
+    CarouselApp& app = _apps[_selectedApp];
+    NSInteger n = (NSInteger)app.windows.size();
+    if (n < 2) return;
+    app.selected = ((app.selected + delta) % n + n) % n;
+    [self rebuildGroup:_selectedApp];
+}
+
+- (void)confirm {
+    if (!self.isVisible || _apps.empty()) return;
+    const CarouselApp& app = _apps[_selectedApp];
+    Window w = app.windows[app.selected].window;
+    [self hide];
+    if (w == _current) return;  // already in front
+    if (self.onPick) self.onPick(w);
+}
+
+// ---- Panel and layout ----
+
+- (void)buildPanel {
+    // Size the strip to the screen with the mouse.
+    NSPoint mouse = [NSEvent mouseLocation];
+    NSScreen *screen = [NSScreen mainScreen];
+    for (NSScreen *s in [NSScreen screens]) {
+        if (NSPointInRect(mouse, s.frame)) { screen = s; break; }
+    }
+    NSRect visible = screen.visibleFrame;
+
+    NSInteger n = (NSInteger)_apps.size();
+    NSInteger fit = (NSInteger)floor((visible.size.width * 0.94 - kPadding * 2) / kSlotWidth);
+    if (fit % 2 == 0) fit--;
+    fit = MAX(1, MIN(fit, kMaxSlots));
+    _slots = MIN(fit, n % 2 ? n : n + 1);
+
+    _panelWidth = MAX(kMinPanelWidth, _slots * kSlotWidth + kPadding * 2);
+    CGFloat height = kPadding + kGroupHeight + kPadding;
+
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, _panelWidth, height)
+                                                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    panel.level = NSStatusWindowLevel;
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.hasShadow = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.becomesKeyOnlyIfNeeded = YES;
+    panel.releasedWhenClosed = NO;
+    panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary |
+                               NSWindowCollectionBehaviorTransient |
+                               NSWindowCollectionBehaviorIgnoresCycle;
+
+    // Plain solid panel, no blur.
+    NSView *background = layerView(NSMakeRect(0, 0, _panelWidth, height), [NSColor colorWithWhite:0.11 alpha:0.97],
+                                   [NSColor colorWithWhite:1 alpha:0.08], 1, 14);
+    background.layer.masksToBounds = YES;
+    panel.contentView = background;
+
+    __weak WindowCarousel *weakSelf = self;
+    for (size_t i = 0; i < _apps.size(); i++) {
+        CarouselGroupView *group = [[CarouselGroupView alloc]
+            initWithFrame:NSMakeRect(0, kPadding, kSlotWidth, kGroupHeight)];
+        group.index = (NSInteger)i;
+        group.wantsLayer = YES;
+        group.hidden = YES;
+        group.onClick = ^(NSInteger index) {
+            WindowCarousel *carousel = weakSelf;
+            if (!carousel) return;
+            carousel->_selectedApp = index;
+            [carousel confirm];
+        };
+        [background addSubview:group];
+        _apps[i].view = group;
+        [self rebuildGroup:(NSInteger)i];
+    }
+
+    [panel setFrameOrigin:NSMakePoint(NSMidX(visible) - _panelWidth / 2,
+                                      NSMidY(visible) - height / 2 + visible.size.height * 0.1)];
+    _panel = panel;
+}
+
+// The selected card always sits in the middle. Others are placed by their
+// distance from it around the ring, so the strip wraps at both ends.
+- (void)layoutAnimated:(BOOL)animated {
+    NSInteger n = (NSInteger)_apps.size();
+    NSInteger half = (_slots - 1) / 2;
+    CGFloat y = kPadding;
+
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.16;
+        context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        for (NSInteger i = 0; i < n; i++) {
+            CarouselApp& app = self->_apps[i];
+            NSInteger d = ((i - self->_selectedApp) % n + n) % n;
+            if (d > n / 2) d -= n;
+
+            NSView *v = app.view;
+            bool inView = labs(d) <= half;
+            NSPoint origin = NSMakePoint(round(self->_panelWidth / 2 + d * kSlotWidth - kSlotWidth / 2), y);
+            CGFloat alpha = d == 0 ? 1.0 : (labs(d) == half && n > self->_slots ? 0.35 : 0.8);
+            // Cards that wrap around or come into view jump instead of sliding across.
+            bool jump = !animated || v.hidden || labs(d - app.offset) > 1;
+            app.offset = d;
+
+            if (!inView) {
+                v.hidden = YES;
+            } else if (jump) {
+                [v setFrameOrigin:origin];
+                v.alphaValue = alpha;
+                v.hidden = NO;
+            } else {
+                v.animator.frameOrigin = origin;
+                v.animator.alphaValue = alpha;
+            }
+        }
+    }];
+}
+
+- (void)rebuildGroup:(NSInteger)index {
+    CarouselApp& app = _apps[index];
+    NSView *group = app.view;
+    if (!group) return;
+    for (NSView *sub in [group.subviews copy]) [sub removeFromSuperview];
+
+    bool selected = index == _selectedApp;
+    const CarouselWindow& front = app.windows[app.selected];
+    CGSize size = fittedCardSize(front.size, selected ? 1.0 : kUnselectedScale);
+    NSInteger behind = MIN((NSInteger)app.windows.size() - 1, kMaxStackBehind);
+
+    // Stack: the next windows (in Down order) peek out up and to the left of
+    // the front one, each showing its own preview, dimmer the further back.
+    CGFloat frontX = round((kSlotWidth - size.width - behind * kStackOffset) / 2 + behind * kStackOffset);
+    CGFloat frontY = kLabelHeight + kLabelGap;
+    NSInteger count = (NSInteger)app.windows.size();
+    for (NSInteger k = behind; k >= 1; k--) {
+        const CarouselWindow& w = app.windows[(app.selected + k) % count];
+        NSRect r = NSMakeRect(frontX - k * kStackOffset, frontY + k * kStackOffset, size.width, size.height);
+        NSView *back = layerView(r, [NSColor colorWithWhite:0.42 - 0.07 * k alpha:1],
+                                 [NSColor colorWithWhite:1 alpha:0.45 - 0.1 * k], 1, 8);
+        back.layer.masksToBounds = YES;
+        NSImage *preview = (self.previewsEnabled && w.number) ? _previews[@(w.number)] : nil;
+        if (preview) {
+            back.layer.contents = preview;
+            back.layer.contentsGravity = kCAGravityResizeAspectFill;
+            [back addSubview:layerView(back.bounds, [NSColor colorWithWhite:0 alpha:0.25 + 0.15 * k], NSColor.clearColor, 0, 0)];
+        }
+        [group addSubview:back];
+    }
+
+    // Shadow under the front card so it lifts off the stack.
+    if (behind > 0) {
+        NSView *shadow = layerView(NSMakeRect(frontX, frontY, size.width, size.height), NSColor.blackColor, NSColor.clearColor, 0, 8);
+        shadow.layer.shadowColor = NSColor.blackColor.CGColor;
+        shadow.layer.shadowOpacity = 0.7;
+        shadow.layer.shadowRadius = 6;
+        shadow.layer.shadowOffset = CGSizeMake(-2, 2);
+        [group addSubview:shadow];
+    }
+
+    NSColor *border = selected ? NSColor.controlAccentColor : [NSColor colorWithWhite:1 alpha:0.18];
+    NSView *card = layerView(NSMakeRect(frontX, frontY, size.width, size.height),
+                             [NSColor colorWithWhite:selected ? 0.30 : 0.24 alpha:0.95],
+                             border, selected ? 2.5 : 1, 8);
+    [group addSubview:card];
+    NSImage *preview = (self.previewsEnabled && front.number) ? _previews[@(front.number)] : nil;
+    if (preview) [self fillCard:card withPreview:preview app:app window:front selected:selected];
+    else [self fillCard:card app:app window:front selected:selected];
+
+    // Window title under the card (app name if the window has none).
+    NSTextField *title = label(front.title.length ? front.title : app.name,
+                               [NSFont systemFontOfSize:12.5 weight:selected ? NSFontWeightSemibold : NSFontWeightRegular],
+                               selected ? NSColor.labelColor : NSColor.secondaryLabelColor);
+    title.alignment = NSTextAlignmentCenter;
+    title.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [title sizeToFit];
+    CGFloat titleHeight = title.frame.size.height;
+    title.frame = NSMakeRect(8, round((kLabelHeight - titleHeight) / 2), kSlotWidth - 16, titleHeight);
+    [group addSubview:title];
+}
+
+static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
+    NSString *status = nil;
+    if (app.hidden) status = @"Hidden";
+    else if (w.minimized) status = @"Minimized";
+    if (app.windows.size() > 1) {
+        NSString *count = [NSString stringWithFormat:@"%ld of %lu", (long)app.selected + 1, (unsigned long)app.windows.size()];
+        status = status ? [NSString stringWithFormat:@"%@ · %@", status, count] : count;
+    }
+    return status;
+}
+
+// App icon in the top-left corner and the status pill top-right, shared by both card kinds.
+- (void)decorateCard:(NSView *)card app:(const CarouselApp&)app window:(const CarouselWindow&)w selected:(bool)selected {
+    CGFloat width = card.frame.size.width, height = card.frame.size.height;
+    CGFloat iconSize = selected ? 26 : 22;
+
+    NSImageView *icon = [NSImageView imageViewWithImage:app.icon];
+    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    icon.frame = NSMakeRect(5, height - iconSize - 5, iconSize, iconSize);
+    NSShadow *shadow = [[NSShadow alloc] init];  // so it reads on any window content
+    shadow.shadowColor = [NSColor colorWithWhite:0 alpha:0.6];
+    shadow.shadowBlurRadius = 3;
+    shadow.shadowOffset = NSMakeSize(0, -1);
+    icon.shadow = shadow;
+    [card addSubview:icon];
+
+    NSString *status = cardStatus(app, w);
+    if (status) {
+        NSTextField *s = label(status, [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold], NSColor.whiteColor);
+        [s sizeToFit];
+        CGFloat pillWidth = s.frame.size.width + 12;
+        NSView *pill = layerView(NSMakeRect(width - pillWidth - 6, height - 21, pillWidth, 15),
+                                 [NSColor colorWithWhite:0 alpha:0.62], NSColor.clearColor, 0, 7.5);
+        s.frame = NSMakeRect(6, 1, s.frame.size.width, 13);
+        [pill addSubview:s];
+        [card addSubview:pill];
+    }
+}
+
+// The captured window.
+- (void)fillCard:(NSView *)card withPreview:(NSImage *)preview app:(const CarouselApp&)app
+          window:(const CarouselWindow&)w selected:(bool)selected {
+    card.layer.contents = preview;
+    card.layer.contentsGravity = kCAGravityResizeAspectFill;
+    card.layer.masksToBounds = YES;
+    card.layer.backgroundColor = NSColor.blackColor.CGColor;
+    if (app.hidden || w.minimized) {
+        // An older capture: dim it a little.
+        [card addSubview:layerView(card.bounds, [NSColor colorWithWhite:0 alpha:0.3], NSColor.clearColor, 0, 0)];
+    }
+    [self decorateCard:card app:app window:w selected:selected];
+}
+
+// No capture: an empty window with the app name in the middle.
+- (void)fillCard:(NSView *)card app:(const CarouselApp&)app window:(const CarouselWindow&)w selected:(bool)selected {
+    CGFloat width = card.frame.size.width, height = card.frame.size.height;
+    NSTextField *name = label(app.name, [NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+                              (app.hidden || w.minimized) ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor);
+    name.alignment = NSTextAlignmentCenter;
+    name.lineBreakMode = NSLineBreakByTruncatingTail;
+    [name sizeToFit];
+    CGFloat h = name.frame.size.height;
+    name.frame = NSMakeRect(10, round((height - h) / 2) - 4, width - 20, h);
+    [card addSubview:name];
+    [self decorateCard:card app:app window:w selected:selected];
+}
+
+@end

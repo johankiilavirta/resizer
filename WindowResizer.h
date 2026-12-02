@@ -85,6 +85,9 @@ bool unhideApp(pid_t pid);
 Window frontmostWindow();
 // Window title via Accessibility (no Screen Recording permission needed).
 std::string windowTitle(const Window& w);
+bool isWindowMinimized(const Window& w);
+// CGWindowID of the window (0 if unknown), to match it with screen captures.
+CGWindowID windowNumber(const Window& w);
 // Unhide / unminimize if needed, then focus it. Size and position are kept.
 bool bringToFront(const Window& w);
 // Standard windows of regular apps: on-screen ones front to back, then

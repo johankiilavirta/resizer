@@ -198,6 +198,8 @@ enum KeybindingAction: String, CaseIterable, Codable {
 struct WindowPickerConfig: Codable, Equatable {
     var enabled: Bool? = nil
     var modifiers: [String]? = nil  // default: control + option + command
+    var style: String? = nil        // "carousel" (default) or "list"
+    var previews: Bool? = nil       // carousel window previews, default on
 
     static let defaultModifiers = ["control", "option", "command"]
 }
@@ -297,6 +299,25 @@ class KeybindingConfigManager: ObservableObject {
         set {
             var picker = config.windowPicker ?? WindowPickerConfig()
             picker.enabled = newValue
+            config.windowPicker = picker
+        }
+    }
+
+    // "carousel": arrows + Return. "list": numbered list, 1-9.
+    var windowPickerStyle: String {
+        get { config.windowPicker?.style ?? "carousel" }
+        set {
+            var picker = config.windowPicker ?? WindowPickerConfig()
+            picker.style = newValue
+            config.windowPicker = picker
+        }
+    }
+
+    var windowPickerPreviews: Bool {
+        get { config.windowPicker?.previews ?? true }
+        set {
+            var picker = config.windowPicker ?? WindowPickerConfig()
+            picker.previews = newValue
             config.windowPicker = picker
         }
     }

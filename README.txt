@@ -50,13 +50,24 @@ Ctrl+Cmd+.      : REDO (the > key, no Shift); cleared by any new action
 
 WINDOW PICKER
 Ctrl+Opt+Cmd    : Open the window picker (stays open after you let go).
-                  It lists your current window and up to 9 others, front-most
-                  first (minimized and hidden ones last).
-  1-9           : Bring that window forward and focus it, same size and place
+Carousel style (default): one card per app, the current window in the middle.
+  Left / Right  : move between apps (wraps around; Tab / Shift+Tab work too)
+  Up / Down     : flip through that app's windows (shown as a stack)
+  Return        : bring the chosen window forward and focus it, same size and place
+  click a card  : same as Return for that app
+  Cards show a live preview of each window when WindowResizer has Screen
+  Recording permission (asked for once; otherwise a sketch with the app icon).
+  Minimized windows and hidden apps can show a cached preview, dimmed.
+  Previews expire five seconds after the carousel closes. Turning Previews off
+  clears them immediately.
+  Turn previews off with the "Previews" checkbox or "previews": false.
+List style: your current window and up to 9 others, front-most first.
+  1-9           : bring that window forward
+Either style:
   Esc / Ctrl+Opt again / click outside : close it
-Ctrl+Opt+Cmd+1-9: Switch directly without looking at the picker.
-Turn it off in the settings panel, or in config.json:
-  "windowPicker": { "enabled": false }
+Ctrl+Opt+Cmd+1-9: Switch directly to the Nth most recent other window.
+Choose the style or turn it off in the settings panel, or in config.json:
+  "windowPicker": { "enabled": true, "style": "carousel" }   ("list" for the old one)
 Use other modifiers with "windowPicker": { "modifiers": ["control", "shift"] }
 
 Windows are placed on the display they're currently on.
@@ -98,7 +109,11 @@ WindowResizer.app (the background service) requires Accessibility permission.
 Go to: System Settings > Privacy & Security > Accessibility > Enable WindowResizer
 
 It asks once at startup and then waits; shortcuts start working as soon as
-the permission is granted, no restart needed. Screen Recording is NOT needed.
+the permission is granted, no restart needed.
+
+Screen Recording is only used for the carousel's window previews. macOS asks
+once; after allowing it, restart WindowResizer (RestartWindowResizer.app) so
+it takes effect. Without it everything else works and cards show sketches.
 
 
 SIGNING
@@ -121,7 +136,8 @@ WindowResizerSettings/   - Settings app source (SwiftUI menu bar panel)
   ├── KeybindingConfig.swift           - Config file management
   └── KeybindingRecorder.swift         - Keyboard shortcut capture
 WindowResizer.mm         - Window resizing implementation
-WindowPicker.mm          - Window picker panel
+WindowPicker.mm          - Window picker, list style
+WindowCarousel.mm        - Window picker, carousel style
 WindowResizer.h          - Library header
 build.sh                 - Build script
 create-signing-identity.sh - One-time local signing certificate setup

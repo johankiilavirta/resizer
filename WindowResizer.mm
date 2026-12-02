@@ -320,6 +320,23 @@ std::string windowTitle(const Window& w) {
     return title.UTF8String ?: "";
 }
 
+CGWindowID windowNumber(const Window& w) {
+    CGWindowID id = 0;
+    if (!w || _AXUIElementGetWindow(w.element.get(), &id) != kAXErrorSuccess) return 0;
+    return id;
+}
+
+bool isWindowMinimized(const Window& w) {
+    if (!w) return false;
+    CFTypeRef minimized = nullptr;
+    if (AXUIElementCopyAttributeValue(w.element.get(), kAXMinimizedAttribute, &minimized) != kAXErrorSuccess || !minimized) {
+        return false;
+    }
+    bool result = CFEqual(minimized, kCFBooleanTrue);
+    CFRelease(minimized);
+    return result;
+}
+
 bool bringToFront(const Window& w) {
     if (!isWindowAlive(w)) return false;
     unhideApp(w.pid);

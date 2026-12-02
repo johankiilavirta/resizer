@@ -26,6 +26,7 @@ struct KeybindingSettingsView: View {
                 .opacity(0.5)
 
             windowPickerRow
+            windowPickerStyleRow
 
             Divider()
                 .opacity(0.5)
@@ -33,7 +34,7 @@ struct KeybindingSettingsView: View {
             // Footer with reset button
             footerView
         }
-        .frame(width: 340, height: 480)
+        .frame(width: 340, height: 510)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .confirmationDialog(
@@ -77,7 +78,9 @@ struct KeybindingSettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Window Picker")
                     .font(.system(size: 13, weight: .medium))
-                Text("Press \(configManager.windowPickerShortcut), then 1–9")
+                Text(configManager.windowPickerStyle == "list"
+                     ? "Press \(configManager.windowPickerShortcut), then 1–9"
+                     : "Press \(configManager.windowPickerShortcut), arrows, then ↩")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -93,7 +96,39 @@ struct KeybindingSettingsView: View {
             .labelsHidden()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+    }
+
+    private var windowPickerStyleRow: some View {
+        HStack(spacing: 12) {
+            Picker("", selection: Binding(
+                get: { configManager.windowPickerStyle },
+                set: { configManager.windowPickerStyle = $0 }
+            )) {
+                Text("Carousel").tag("carousel")
+                Text("List").tag("list")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 140)
+
+            Toggle("Previews", isOn: Binding(
+                get: { configManager.windowPickerPreviews },
+                set: { configManager.windowPickerPreviews = $0 }
+            ))
+            .toggleStyle(.checkbox)
+            .font(.system(size: 11))
+            .disabled(configManager.windowPickerStyle == "list")
+            .help("Show what each window looks like. Needs Screen Recording permission.")
+
+            Spacer()
+        }
+        .controlSize(.small)
+        .disabled(!configManager.windowPickerEnabled)
+        .padding(.leading, 52)
+        .padding(.trailing, 16)
+        .padding(.bottom, 10)
     }
 
     private var footerView: some View {
