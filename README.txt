@@ -15,6 +15,8 @@ One app, WindowResizer.app, with a menu bar icon:
 They run in the same process. The settings panel saves
 ~/.config/windowresizer/config.json and the shortcut handling reloads it.
 
+Universal binary: runs natively on Apple silicon and Intel Macs, macOS 13+.
+
 
 QUICK START
 -----------

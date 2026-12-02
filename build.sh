@@ -72,11 +72,18 @@ echo "========================================"
 echo "Building WindowResizer"
 echo "========================================"
 
-ARCH="$(uname -m)"
-echo ""
-echo "Compiling ($ARCH)..."
+# A universal binary: Apple silicon and Intel Macs.
+ARCHS=(arm64 x86_64)
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-build_arch "$ARCH" "$APP_DIR/Contents/MacOS/WindowResizer"
+slices=()
+for arch in "${ARCHS[@]}"; do
+    echo ""
+    echo "Compiling ($arch)..."
+    build_arch "$arch" "$BUILD_DIR/$arch/WindowResizer"
+    slices+=("$BUILD_DIR/$arch/WindowResizer")
+done
+lipo -create "${slices[@]}" -output "$APP_DIR/Contents/MacOS/WindowResizer"
+echo "  ✓ Universal binary: $(lipo -archs "$APP_DIR/Contents/MacOS/WindowResizer")"
 cp Info.plist "$APP_DIR/Contents/Info.plist"
 
 sign_app "$APP_DIR"
