@@ -12,10 +12,10 @@ SIGNING_IDENTITY="WindowResizer Local Signing"
 sign_app() {
     local app="$1" identifier="$2"
     if security find-certificate -c "$SIGNING_IDENTITY" >/dev/null 2>&1; then
-        codesign --force --sign "$SIGNING_IDENTITY" --identifier "$identifier" "$app"
+        codesign --force --options runtime --sign "$SIGNING_IDENTITY" --identifier "$identifier" "$app"
         echo "  ✓ Signed with \"$SIGNING_IDENTITY\""
     else
-        codesign --force --sign - --identifier "$identifier" "$app"
+        codesign --force --options runtime --sign - --identifier "$identifier" "$app"
         echo "  ! Ad-hoc signed. macOS will forget the Accessibility permission on every"
         echo "    rebuild. Run ./create-signing-identity.sh once to fix that."
     fi
