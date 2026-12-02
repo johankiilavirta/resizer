@@ -274,7 +274,13 @@ bool getWindowState(const Window& w, WindowState& out) {
     out.window = w;
     out.frame = frame;
     out.appHidden = isAppHidden(w.pid);
+    out.minimized = isWindowMinimized(w);
     return true;
+}
+
+static bool framesMatch(CGRect a, CGRect b) {
+    return std::fabs(a.origin.x - b.origin.x) < 1 && std::fabs(a.origin.y - b.origin.y) < 1 &&
+           std::fabs(a.size.width - b.size.width) < 1 && std::fabs(a.size.height - b.size.height) < 1;
 }
 
 bool restoreWindowState(const WindowState& s) {
@@ -283,16 +289,19 @@ bool restoreWindowState(const WindowState& s) {
     if (s.appHidden) {
         return hideApp(s.window.pid);
     }
-
-    bool wasHidden = isAppHidden(s.window.pid);
     unhideApp(s.window.pid);
-    bool ok = setWindowFrame(s.window, s.frame);
-    if (wasHidden) {
-        focusWindow(s.window);  // e.g. undoing a hide: give focus back too
-    } else {
-        raiseWindow(s.window);
+
+    if (s.minimized) {
+        return isWindowMinimized(s.window) ||
+               AXUIElementSetAttributeValue(s.window.element.get(), kAXMinimizedAttribute, kCFBooleanTrue) ==
+                   kAXErrorSuccess;
     }
-    return ok;
+
+    // Leave windows that are already in place alone (e.g. undoing a window
+    // switch only changes which window is in front).
+    CGRect now;
+    if (!isWindowMinimized(s.window) && getWindowFrame(s.window, now) && framesMatch(now, s.frame)) return true;
+    return setWindowFrame(s.window, s.frame);  // also un-minimizes
 }
 
 // ===============================
@@ -379,38 +388,62 @@ static bool contains(const std::vector<Window>& list, const Window& w) {
     return false;
 }
 
-std::vector<Window> windowsFrontToBack(size_t limit) {
-    std::vector<Window> result;
-    std::map<pid_t, std::vector<Window>> byApp;
+static bool isRegularApp(pid_t pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    return app && app.activationPolicy == NSApplicationActivationPolicyRegular && !isOwnProcess(pid);
+}
 
-    auto isRegularApp = [](pid_t pid) {
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        return app && app.activationPolicy == NSApplicationActivationPolicyRegular && !isOwnProcess(pid);
-    };
-
-    // 1. On-screen windows in stacking order (front first).
+// Normal (layer 0) on-screen windows, front to back, as {owner pid, CGWindowID}.
+static std::vector<std::pair<pid_t, CGWindowID>> onScreenWindowList() {
+    std::vector<std::pair<pid_t, CGWindowID>> result;
     CFArrayRef list = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-    if (list) {
-        for (NSDictionary *info in (__bridge NSArray *)list) {
-            if (result.size() >= limit) break;
-            if ([info[(id)kCGWindowLayer] intValue] != 0) continue;
-            pid_t pid = [info[(id)kCGWindowOwnerPID] intValue];
-            CGWindowID windowID = [info[(id)kCGWindowNumber] unsignedIntValue];
-            if (!isRegularApp(pid)) continue;
+    if (!list) return result;
+    for (NSDictionary *info in (__bridge NSArray *)list) {
+        if ([info[(id)kCGWindowLayer] intValue] != 0) continue;
+        result.push_back({[info[(id)kCGWindowOwnerPID] intValue], [info[(id)kCGWindowNumber] unsignedIntValue]});
+    }
+    CFRelease(list);
+    return result;
+}
 
-            auto it = byApp.find(pid);
-            if (it == byApp.end()) it = byApp.emplace(pid, standardWindowsOfApp(pid)).first;
-            for (const auto& w : it->second) {
-                CGWindowID id = 0;
-                if (_AXUIElementGetWindow(w.element.get(), &id) == kAXErrorSuccess && id == windowID) {
-                    if (!contains(result, w)) result.push_back(w);
-                    break;
-                }
+std::vector<CGWindowID> onScreenWindowIDs() {
+    std::vector<CGWindowID> ids;
+    for (const auto& entry : onScreenWindowList()) ids.push_back(entry.second);
+    return ids;
+}
+
+// On-screen windows in stacking order (front first), filling byApp with each
+// app's standard windows on the way.
+static std::vector<Window> onScreenWindows(size_t limit, std::map<pid_t, std::vector<Window>>& byApp) {
+    std::vector<Window> result;
+    for (const auto& [pid, windowID] : onScreenWindowList()) {
+        if (result.size() >= limit) break;
+        if (!isRegularApp(pid)) continue;
+
+        auto it = byApp.find(pid);
+        if (it == byApp.end()) it = byApp.emplace(pid, standardWindowsOfApp(pid)).first;
+        for (const auto& w : it->second) {
+            CGWindowID id = 0;
+            if (_AXUIElementGetWindow(w.element.get(), &id) == kAXErrorSuccess && id == windowID) {
+                if (!contains(result, w)) result.push_back(w);
+                break;
             }
         }
-        CFRelease(list);
     }
+    return result;
+}
+
+std::vector<Window> onScreenWindowsFrontToBack(size_t limit) {
+    std::map<pid_t, std::vector<Window>> byApp;
+    return onScreenWindows(limit, byApp);
+}
+
+std::vector<Window> windowsFrontToBack(size_t limit) {
+    std::map<pid_t, std::vector<Window>> byApp;
+
+    // 1. On-screen windows in stacking order (front first).
+    std::vector<Window> result = onScreenWindows(limit, byApp);
 
     // 2. Windows that aren't on screen: minimized ones and those of hidden apps.
     for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {

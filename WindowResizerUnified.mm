@@ -10,6 +10,7 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreServices/CoreServices.h>
+#include <algorithm>
 #include <deque>
 #include <vector>
 #include <map>
@@ -221,10 +222,20 @@ static void startConfigWatcher() {
 // ===============================
 static const size_t kMaxRecentWindows = 10;
 static const size_t kMaxUndo = 20;
+// Switching to a window saves (for undo) it and up to this many windows that
+// were in front of it.
+static const size_t kMaxPickUndoWindows = 12;
 
-static std::deque<Window> g_recentWindows;           // most recently focused first, no duplicates
-static std::deque<std::vector<WindowState>> g_undo;  // most recent first
-static std::deque<std::vector<WindowState>> g_redo;  // most recent first; cleared by any new action
+// One undo/redo step: how the windows an action touched were, and which
+// window you were in.
+struct HistoryStep {
+    std::vector<WindowState> windows;  // front to back, as they were stacked
+    Window focused;
+};
+
+static std::deque<Window> g_recentWindows;  // most recently focused first, no duplicates
+static std::deque<HistoryStep> g_undo;      // most recent first
+static std::deque<HistoryStep> g_redo;      // most recent first; cleared by any new action
 static std::vector<Window> g_lastSplit;              // {left, right} from the last split
 static std::vector<WindowState> g_lastHide;          // what the last hide hid, for split to bring back
 static Window g_lastHideFocus;                       // the window you were in when you hid them
@@ -298,21 +309,63 @@ static void observeApp(pid_t pid) {
 // ===============================
 // Window actions (main thread only)
 // ===============================
-static void pushBounded(std::deque<std::vector<WindowState>>& stack, const std::vector<WindowState>& states) {
-    if (states.empty()) return;
-    stack.push_front(states);
+// Sort front to back by the current on-screen stacking order. Windows that
+// aren't on screen (minimized, hidden app, another Space) go last.
+static void sortFrontToBack(std::vector<WindowState>& states) {
+    std::vector<CGWindowID> order = onScreenWindowIDs();
+    auto rank = [&](const WindowState& s) {
+        CGWindowID id = windowNumber(s.window);
+        for (size_t i = 0; i < order.size(); i++) {
+            if (order[i] == id) return i;
+        }
+        return order.size();
+    };
+    std::vector<std::pair<size_t, WindowState>> ranked;
+    for (const auto& s : states) ranked.push_back({rank(s), s});
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    states.clear();
+    for (const auto& r : ranked) states.push_back(r.second);
+}
+
+static HistoryStep captureStep(const std::vector<Window>& windows) {
+    HistoryStep step;
+    for (const auto& w : windows) {
+        bool seen = false;
+        for (const auto& s : step.windows) seen = seen || s.window == w;
+        WindowState s;
+        if (!seen && getWindowState(w, s)) step.windows.push_back(s);
+    }
+    sortFrontToBack(step.windows);
+    step.focused = currentWindow();
+    return step;
+}
+
+static void pushBounded(std::deque<HistoryStep>& stack, const HistoryStep& step) {
+    if (step.windows.empty()) return;
+    stack.push_front(step);
     if (stack.size() > kMaxUndo) stack.pop_back();
 }
 
 // Called by every action before it changes anything.
 static void pushUndo(const std::vector<Window>& windows) {
-    std::vector<WindowState> states;
-    for (const auto& w : windows) {
-        WindowState s;
-        if (getWindowState(w, s)) states.push_back(s);
-    }
-    pushBounded(g_undo, states);
+    pushBounded(g_undo, captureStep(windows));
     g_redo.clear();  // a new action starts a new history branch
+}
+
+// Put the windows back as the step saved them: hidden / minimized / frame,
+// then raise them back to front so they end up stacked in the saved order,
+// then focus the window you were in. Returns how many windows it restored.
+static size_t restoreStep(const HistoryStep& step) {
+    size_t restored = 0;
+    for (const auto& s : step.windows) restored += restoreWindowState(s) ? 1 : 0;
+
+    for (auto it = step.windows.rbegin(); it != step.windows.rend(); ++it) {
+        if (!it->appHidden && !it->minimized && isWindowAlive(it->window)) raiseWindow(it->window);
+    }
+    const Window& f = step.focused;
+    if (isWindowAlive(f) && !isAppHidden(f.pid) && !isWindowMinimized(f)) focusWindow(f);
+    return restored;
 }
 
 static void place(Placement p) {
@@ -421,28 +474,26 @@ static void hide() {
     g_lastHideFocus = current;
 }
 
-// Move one step from `from` to `to`: remember where the windows are now (so
-// the step can be reversed), then put them back where they were. Steps whose
+// Move one step from `from` to `to`: remember how the windows are now (so
+// the step can be reversed), then put them back as they were. Steps whose
 // windows have all been closed are skipped.
-static void step(std::deque<std::vector<WindowState>>& from, std::deque<std::vector<WindowState>>& to) {
+static void moveInHistory(std::deque<HistoryStep>& from, std::deque<HistoryStep>& to) {
     while (!from.empty()) {
-        std::vector<WindowState> saved = from.front();
+        HistoryStep saved = from.front();
         from.pop_front();
 
-        std::vector<WindowState> now;
-        for (const auto& s : saved) {
-            WindowState current;
-            if (getWindowState(s.window, current)) now.push_back(current);
+        std::vector<Window> windows;
+        for (const auto& s : saved.windows) {
+            if (isWindowAlive(s.window)) windows.push_back(s.window);
         }
-        if (now.empty()) {
+        if (windows.empty()) {
             LOG("Skipping a step whose windows were all closed");
             continue;
         }
 
-        pushBounded(to, now);
-        size_t restored = 0;
-        for (const auto& s : saved) restored += restoreWindowState(s) ? 1 : 0;
-        LOG("Restored %zu of %zu window(s)", restored, saved.size());
+        pushBounded(to, captureStep(windows));
+        size_t restored = restoreStep(saved);
+        LOG("Restored %zu of %zu window(s)", restored, saved.windows.size());
         return;
     }
 }
@@ -450,13 +501,13 @@ static void step(std::deque<std::vector<WindowState>>& from, std::deque<std::vec
 static void undo() {
     LOG("Undo: %zu step(s) to undo, %zu to redo", g_undo.size(), g_redo.size());
     if (g_undo.empty()) LOG("Undo: nothing to undo (history is empty, e.g. after a restart)");
-    step(g_undo, g_redo);
+    moveInHistory(g_undo, g_redo);
 }
 
 static void redo() {
     LOG("Redo: %zu step(s) to redo, %zu to undo", g_redo.size(), g_undo.size());
     if (g_redo.empty()) LOG("Redo: nothing to redo (any new action clears it)");
-    step(g_redo, g_undo);
+    moveInHistory(g_redo, g_undo);
 }
 
 static const char *actionName(Action action) {
@@ -492,11 +543,32 @@ static void runAction(Action action) {
 static WindowPicker *g_picker = nil;      // list style
 static bool g_pickerKeysReleased = false;  // all modifiers let go since the picker opened
 
+// What switching to `target` changes: the window you're in, and `target` and
+// the windows in front of it (which it moves above). If it's minimized, its
+// app is hidden, or it's on another Space, only `target` and your window.
+static std::vector<Window> windowsAffectedByPick(const Window& target) {
+    std::vector<Window> result;
+    Window current = currentWindow();
+    if (current) result.push_back(current);
+    if (!isAppHidden(target.pid) && !isWindowMinimized(target)) {
+        std::vector<Window> inFront;
+        bool found = false;
+        for (const Window& w : onScreenWindowsFrontToBack(kMaxPickUndoWindows + 1)) {
+            if (w == target) { found = true; break; }
+            inFront.push_back(w);
+        }
+        if (found) result.insert(result.end(), inFront.begin(), inFront.end());
+    }
+    result.push_back(target);
+    return result;
+}
+
 static void pickWindow(const Window& w) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
     LOG("Picker: bringing %{public}@ forward", app.localizedName);
     g_lastHide.clear();
     g_lastHideFocus = Window();
+    pushUndo(windowsAffectedByPick(w));
     bringToFront(w);
 }
 

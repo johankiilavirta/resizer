@@ -48,6 +48,7 @@ struct WindowState {
     Window window;
     CGRect frame;      // Accessibility coordinates (origin top-left of the primary display)
     bool appHidden;
+    bool minimized;
 };
 
 enum class Placement { Left, Right, Full };
@@ -74,6 +75,8 @@ bool placeWindow(const Window& w, Placement p);
 bool windowFillsScreen(const Window& w);
 
 bool getWindowState(const Window& w, WindowState& out);
+// Put the window back as saved: its app hidden or not, minimized or not, and
+// its frame. Doesn't raise or focus it; stacking order is up to the caller.
 bool restoreWindowState(const WindowState& s);
 
 bool isAppHidden(pid_t pid);
@@ -93,5 +96,10 @@ bool bringToFront(const Window& w);
 // Standard windows of regular apps: on-screen ones front to back, then
 // minimized windows and windows of hidden apps. At most `limit`.
 std::vector<Window> windowsFrontToBack(size_t limit);
+// Only the on-screen ones (current Space), front to back. At most `limit`.
+std::vector<Window> onScreenWindowsFrontToBack(size_t limit);
+// CGWindowIDs of all normal on-screen windows, front to back. Cheap: no
+// Accessibility calls.
+std::vector<CGWindowID> onScreenWindowIDs();
 
 #endif

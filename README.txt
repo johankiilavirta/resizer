@@ -42,7 +42,10 @@ Ctrl+Cmd+Up     : Split your last 2 windows side-by-side
 Ctrl+Cmd+Down   : Hide the current app; if you're in a window from the last
                   split, hide both apps of that split
 Ctrl+Cmd+Enter  : Resize to FULLSCREEN (visible area, Dock stays visible)
-Ctrl+Cmd+,      : UNDO (the < key, no Shift); again to go further back (20 steps)
+Ctrl+Cmd+,      : UNDO (the < key, no Shift); again to go further back (20 steps).
+                  Puts windows back as they were: size and place, minimized or
+                  hidden, which ones were in front, and the window you were in.
+                  Switching windows with the picker can be undone too.
 Ctrl+Cmd+.      : REDO (the > key, no Shift); cleared by any new action
                   If your config has no redo entry, redo = the . key with
                   your undo shortcut's modifiers.
