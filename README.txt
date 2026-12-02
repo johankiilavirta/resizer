@@ -112,8 +112,8 @@ It asks once at startup and then waits; shortcuts start working as soon as
 the permission is granted, no restart needed.
 
 Screen Recording is only used for the carousel's window previews. macOS asks
-once; after allowing it, restart WindowResizer (RestartWindowResizer.app) so
-it takes effect. Without it everything else works and cards show sketches.
+once; after allowing it, restart WindowResizer (`pkill -x WindowResizer`; the
+settings app starts it again within 30 seconds) so it takes effect. Without it everything else works and cards show sketches.
 
 
 SIGNING

@@ -1,13 +1,6 @@
 # Compiled binaries
-FocusAppListenerServer4
-FocusAppListenerServer5
-FocusAppListenerServer6
-FocusAppListenerClient4
-FocusAppListenerClient5
-FocusAppListener
 Resizer
 Resizer2
-WindowResizerClient
 WindowResizer
 
 # App bundles (build artifacts)
