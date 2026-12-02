@@ -122,9 +122,17 @@ macOS ties the Accessibility permission to the app's code signature. Ad-hoc
 signatures change on every build, so macOS would forget the permission each
 time. ./create-signing-identity.sh creates a self-signed certificate
 ("WindowResizer Local Signing") in your login keychain; build.sh signs both
-apps with it so the signature stays the same across rebuilds. The first build
-asks for your login password so codesign may use the key ("Always Allow").
+apps with it so the signature stays the same across rebuilds.
 Without the certificate, build.sh falls back to ad-hoc signing.
+
+Anything that can sign with that key can make an app macOS treats as
+WindowResizer, with its permissions. So make the key ask before each use:
+
+  security set-key-partition-list -S teamid:none -s \
+      -l "WindowResizer Local Signing" ~/Library/Keychains/login.keychain-db
+
+Each build then asks for your login password. Click "Allow", never "Always
+Allow": that lets codesign (and so any program) use the key silently again.
 
 
 FILES
