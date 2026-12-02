@@ -20,3 +20,6 @@ WindowResizer
 
 # Removed files (no-rm rule)
 _trash/
+
+# Intermediate build files
+build/

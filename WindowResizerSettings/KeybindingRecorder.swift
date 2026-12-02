@@ -73,27 +73,17 @@ struct KeybindingButton: View {
 
 }
 
-// MARK: - Pausing the background service while recording
+// MARK: - Pausing the shortcuts while recording
 
-/// While a shortcut is being recorded, the background service lets hotkeys
-/// through instead of acting on them (and swallowing them), so they reach this
-/// app. Counted, so switching directly from one row to another stays paused.
+/// While a shortcut is being recorded, hotkeys pass through to the panel
+/// instead of being acted on (and swallowed). Counted, so switching directly
+/// from one row to another stays paused.
 enum ServicePause {
     private static var activeRecorders = 0
 
     static func recordingChanged(_ recording: Bool) {
-        let before = activeRecorders
         activeRecorders = max(0, activeRecorders + (recording ? 1 : -1))
-        if before == 0 && activeRecorders > 0 {
-            post("com.windowresizer.recordingStarted")
-        } else if before > 0 && activeRecorders == 0 {
-            post("com.windowresizer.recordingStopped")
-        }
-    }
-
-    private static func post(_ name: String) {
-        DistributedNotificationCenter.default().postNotificationName(
-            NSNotification.Name(name), object: nil, userInfo: nil, deliverImmediately: true)
+        WindowResizerServiceSetPaused(activeRecorders > 0)
     }
 }
 

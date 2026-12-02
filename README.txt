@@ -7,31 +7,28 @@ A lightweight window manager with keyboard shortcuts and a SwiftUI settings pane
 
 ARCHITECTURE
 ------------
-Two apps work together:
-  - WindowResizerSettings.app  : Menu bar settings panel (what you interact with)
-  - WindowResizer.app          : Background service (handles keyboard shortcuts)
+One app, WindowResizer.app, with a menu bar icon:
+  - the settings panel (SwiftUI), opened from the menu bar icon
+  - the shortcut handling (Objective-C++): a keyboard event tap, window focus
+    tracking through the Accessibility API, and the window actions
 
-The settings app automatically starts and monitors the background service.
-
-No TCP/IPC required - the background service tracks window focus directly using
-the Accessibility API and NSWorkspace notifications.
+They run in the same process. The settings panel saves
+~/.config/windowresizer/config.json and the shortcut handling reloads it.
 
 
 QUICK START
 -----------
 0. Once:     ./create-signing-identity.sh   (see SIGNING below)
 1. Build:    ./build.sh
-2. Run:      open WindowResizerSettings.app
-3. Grant Accessibility permission to WindowResizer.app when prompted
+2. Run:      open WindowResizer.app
+3. Grant Accessibility permission to WindowResizer when prompted
    (System Settings > Privacy & Security > Accessibility > enable WindowResizer)
 4. Use keyboard shortcuts to resize windows!
 
 
 START ON LOGIN
 --------------
-System Settings > General > Login Items > click "+" > add WindowResizerSettings.app
-
-The settings app automatically launches the background service when it starts.
+System Settings > General > Login Items > click "+" > add WindowResizer.app
 
 
 KEYBOARD SHORTCUTS (default)
@@ -105,15 +102,16 @@ Left=123  Right=124  Up=126  Down=125  Enter=36  Space=49  /=44  ,=43  .=47
 
 PERMISSIONS
 -----------
-WindowResizer.app (the background service) requires Accessibility permission.
+WindowResizer requires Accessibility permission.
 Go to: System Settings > Privacy & Security > Accessibility > Enable WindowResizer
 
 It asks once at startup and then waits; shortcuts start working as soon as
 the permission is granted, no restart needed.
 
 Screen Recording is only used for the carousel's window previews. macOS asks
-once; after allowing it, restart WindowResizer (`pkill -x WindowResizer`; the
-settings app starts it again within 30 seconds) so it takes effect. Without it everything else works and cards show sketches.
+once; after allowing it, restart WindowResizer (Quit in the menu bar panel,
+then open it again) so it takes effect. Without it everything else works and
+cards show sketches.
 
 
 SIGNING
@@ -121,8 +119,8 @@ SIGNING
 macOS ties the Accessibility permission to the app's code signature. Ad-hoc
 signatures change on every build, so macOS would forget the permission each
 time. ./create-signing-identity.sh creates a self-signed certificate
-("WindowResizer Local Signing") in your login keychain; build.sh signs both
-apps with it so the signature stays the same across rebuilds.
+("WindowResizer Local Signing") in your login keychain; build.sh signs the
+app with it so the signature stays the same across rebuilds.
 Without the certificate, build.sh falls back to ad-hoc signing.
 
 Anything that can sign with that key can make an app macOS treats as
@@ -137,9 +135,10 @@ Allow": that lets codesign (and so any program) use the key silently again.
 
 FILES
 -----
-WindowResizerUnified.mm  - Background service (keyboard handling, event loop)
-WindowResizerSettings/   - Settings app source (SwiftUI menu bar panel)
-  ├── WindowResizerSettingsApp.swift   - App entry, service launcher
+WindowResizerUnified.mm  - Shortcut handling (event tap, focus tracking, actions)
+WindowResizerService.h   - How the Swift side starts and pauses it
+WindowResizerSettings/   - Settings panel source (SwiftUI menu bar panel)
+  ├── WindowResizerApp.swift           - App entry point
   ├── KeybindingSettingsView.swift     - Settings UI
   ├── KeybindingConfig.swift           - Config file management
   └── KeybindingRecorder.swift         - Keyboard shortcut capture
@@ -147,6 +146,7 @@ WindowResizer.mm         - Window resizing implementation
 WindowPicker.mm          - Window picker, list style
 WindowCarousel.mm        - Window picker, carousel style
 WindowResizer.h          - Library header
+Info.plist               - The app's Info.plist
 build.sh                 - Build script
 create-signing-identity.sh - One-time local signing certificate setup
 

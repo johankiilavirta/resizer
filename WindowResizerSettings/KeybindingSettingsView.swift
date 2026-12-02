@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct KeybindingSettingsView: View {
     @ObservedObject var configManager = KeybindingConfigManager.shared
@@ -147,6 +148,15 @@ struct KeybindingSettingsView: View {
             Text("Click to change")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
+
+            Spacer()
+
+            Button(action: { NSApp.terminate(nil) }) {
+                Label("Quit", systemImage: "power")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)

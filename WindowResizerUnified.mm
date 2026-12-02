@@ -1,7 +1,10 @@
-// WindowResizerUnified.mm - background service: global hotkeys, focus tracking, window actions.
+// WindowResizerUnified.mm - the shortcut handling: global hotkeys, focus tracking,
+// window actions, window picker. Started by the app (WindowResizerApp.swift)
+// through WindowResizerService.h.
 //
 // Threading: everything (event tap, focus notifications, config reloads, window
-// actions) runs on the main thread, so the shared state below needs no locking.
+// actions, the settings panel) runs on the main thread, so the shared state
+// below needs no locking.
 // The event tap callback only decides whether a key is a hotkey and queues the
 // action, so it always returns quickly.
 #import <Cocoa/Cocoa.h>
@@ -14,6 +17,7 @@
 #include <string>
 #include <unistd.h>
 #include <os/log.h>
+#include "WindowResizerService.h"
 #include "WindowResizer.h"
 #include "WindowPicker.h"
 #include "WindowCarousel.h"
@@ -27,13 +31,7 @@ static os_log_t serviceLog() {
 }
 #define LOG(fmt, ...) os_log(serviceLog(), fmt, ##__VA_ARGS__)
 
-static NSString *const kServiceBundleID = @"com.windowresizer.app";
-static NSString *const kSettingsBundleID = @"com.windowresizer.settings";
 static NSString *const kFinderBundleID = @"com.apple.finder";
-
-// Posted by the settings app while it records a new shortcut.
-static NSString *const kRecordingStartedNotification = @"com.windowresizer.recordingStarted";
-static NSString *const kRecordingStoppedNotification = @"com.windowresizer.recordingStopped";
 
 // ===============================
 // Actions & keybindings
@@ -231,10 +229,9 @@ static std::vector<Window> g_lastSplit;              // {left, right} from the l
 static std::vector<WindowState> g_lastHide;          // what the last hide hid, for split to bring back
 static Window g_lastHideFocus;                       // the window you were in when you hid them
 
+// The settings panel is part of this app.
 static bool isOwnApp(pid_t pid) {
-    if (pid == getpid()) return true;
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    return app && [app.bundleIdentifier isEqualToString:kSettingsBundleID];
+    return pid == getpid();
 }
 
 static bool isFinder(pid_t pid) {
@@ -575,7 +572,7 @@ static void modifiersChanged(CGEventFlags flags) {
 // Keyboard event tap
 // ===============================
 static CFMachPortRef g_eventTap = nullptr;
-static CFAbsoluteTime g_pausedUntil = 0;  // hotkeys pass through while the settings app records one
+static bool g_paused = false;  // hotkeys pass through while the settings panel records one
 
 static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef event, void *) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
@@ -583,7 +580,7 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
         if (g_eventTap) CGEventTapEnable(g_eventTap, true);
         return event;
     }
-    if (CFAbsoluteTimeGetCurrent() < g_pausedUntil) return event;
+    if (g_paused) return event;
 
     if (type == kCGEventFlagsChanged) {
         modifiersChanged(CGEventGetFlags(event));
@@ -642,16 +639,17 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
 }
 
 // ===============================
-// App delegate
+// Service
 // ===============================
-@interface AppDelegate : NSObject <NSApplicationDelegate>
+@interface WindowResizerService : NSObject
+- (void)start;
 @end
 
-@implementation AppDelegate {
+@implementation WindowResizerService {
     BOOL _promptedForAccessibility;
 }
 
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+- (void)start {
     setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
     g_picker = [[WindowPicker alloc] init];
     g_picker.onPick = ^(const Window& w) { pickWindow(w); };
@@ -666,17 +664,11 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
                                          name:NSWorkspaceDidActivateApplicationNotification
                                        object:nil];
 
-    NSDistributedNotificationCenter *dnc = [NSDistributedNotificationCenter defaultCenter];
-    [dnc addObserver:self selector:@selector(recordingStarted:) name:kRecordingStartedNotification
-              object:nil suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
-    [dnc addObserver:self selector:@selector(recordingStopped:) name:kRecordingStoppedNotification
-              object:nil suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
-
     [self waitForAccessibilityThenStart];
 }
 
-// Never quits: the settings app would just relaunch it. Prompts once, then
-// polls until permission is granted and the event tap can be created.
+// Prompts once, then polls until permission is granted and the event tap can
+// be created. The settings panel works meanwhile.
 - (void)waitForAccessibilityThenStart {
     if (!AXIsProcessTrusted()) {
         if (!_promptedForAccessibility) {
@@ -719,24 +711,16 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
     observeApp(app.processIdentifier);
 }
 
-- (void)recordingStarted:(NSNotification *)notification {
-    // Expires on its own in case the settings app dies mid-recording.
-    g_pausedUntil = CFAbsoluteTimeGetCurrent() + 30.0;
-}
-
-- (void)recordingStopped:(NSNotification *)notification {
-    g_pausedUntil = 0;
-}
-
 @end
 
-int main(int argc, const char *argv[]) {
-    @autoreleasepool {
-        NSApplication *app = [NSApplication sharedApplication];
-        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        AppDelegate *delegate = [[AppDelegate alloc] init];
-        app.delegate = delegate;
-        [app run];
-    }
-    return 0;
+static WindowResizerService *g_service = nil;
+
+void WindowResizerServiceStart(void) {
+    if (g_service) return;
+    g_service = [[WindowResizerService alloc] init];
+    [g_service start];
+}
+
+void WindowResizerServiceSetPaused(bool paused) {
+    g_paused = paused;
 }

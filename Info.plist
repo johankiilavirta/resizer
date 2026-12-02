@@ -5,13 +5,15 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>WindowResizerSettings</string>
+    <string>WindowResizer</string>
     <key>CFBundleIdentifier</key>
-    <string>com.windowresizer.settings</string>
+    <string>com.windowresizer.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Window Resizer Settings</string>
+    <string>WindowResizer</string>
+    <key>CFBundleDisplayName</key>
+    <string>WindowResizer</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -25,10 +27,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSSupportsAutomaticTermination</key>
-    <true/>
-    <key>NSSupportsSuddenTermination</key>
     <true/>
 </dict>
 </plist>
