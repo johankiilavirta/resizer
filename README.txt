@@ -52,25 +52,20 @@ Ctrl+Cmd+.      : REDO (the > key, no Shift); cleared by any new action
 
 WINDOW PICKER
 Ctrl+Opt+Cmd    : Open the window picker (stays open after you let go).
-Carousel style (default): one card per app, the current window in the middle.
+One card per app, the current window in the middle.
   Left / Right  : move between apps (wraps around; Tab / Shift+Tab work too)
   Up / Down     : flip through that app's windows (shown as a stack)
   Return        : bring the chosen window forward and focus it, same size and place
   click a card  : same as Return for that app
+  Esc / Ctrl+Opt again / click outside : close it
   Cards show a live preview of each window when WindowResizer has Screen
   Recording permission (asked for once; otherwise a sketch with the app icon).
   Minimized windows and hidden apps can show a cached preview, dimmed.
-  Previews expire five seconds after the carousel closes. Turning Previews off
-  clears them immediately.
-  Turn previews off with the "Previews" checkbox or "previews": false.
-List style: your current window and up to 9 others, front-most first.
-  1-9           : bring that window forward
-Either style:
-  Esc / Ctrl+Opt again / click outside : close it
+  Previews expire five seconds after the carousel closes.
 Ctrl+Opt+Cmd+1-9: Switch directly to the Nth most recent other window.
-Choose the style or turn it off in the settings panel, or in config.json:
-  "windowPicker": { "enabled": true, "style": "carousel" }   ("list" for the old one)
-Use other modifiers with "windowPicker": { "modifiers": ["control", "shift"] }
+Change the chord in the settings panel (hold the new modifiers, at least two,
+then let go), or in config.json:
+  "windowPicker": { "modifiers": ["control", "shift"] }
 
 Windows are placed on the display they're currently on.
 Shortcuts are consumed, so the frontmost app doesn't also receive them.
@@ -81,6 +76,10 @@ CUSTOM KEYBINDINGS
 Easiest: click the menu bar icon, click a shortcut and press the new keys
 (Esc or clicking it again cancels). A shortcut already used by another action
 is rejected.
+
+Click an action's name to turn it off (shown struck through) and again to turn
+it back on. Recording a new shortcut for it also turns it back on. A turned-off
+shortcut is left alone, so the frontmost app gets those keys.
 
 Or edit ~/.config/windowresizer/config.json by hand:
 
@@ -95,6 +94,10 @@ Or edit ~/.config/windowresizer/config.json by hand:
     "redo":        { "keycode": 47,  "modifiers": ["control", "command"] }
   }
 }
+
+Turn one off with "enabled": false, e.g.
+    "split": { "keycode": 126, "modifiers": ["control", "command"], "enabled": false }
+and the window picker with "windowPicker": { "enabled": false }.
 
 Changes are applied automatically (no restart needed). Actions left out keep
 their defaults.
@@ -148,8 +151,7 @@ WindowResizerSettings/   - Settings panel source (SwiftUI menu bar panel)
   ├── KeybindingConfig.swift           - Config file management
   └── KeybindingRecorder.swift         - Keyboard shortcut capture
 WindowResizer.mm         - Window resizing implementation
-WindowPicker.mm          - Window picker, list style
-WindowCarousel.mm        - Window picker, carousel style
+WindowCarousel.mm        - Window picker (carousel)
 WindowResizer.h          - Library header
 Info.plist               - The app's Info.plist
 build.sh                 - Build script

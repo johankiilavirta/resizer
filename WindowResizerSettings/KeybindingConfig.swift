@@ -5,10 +5,9 @@ import Carbon.HIToolbox
 // MARK: - Keybinding Model
 
 struct Keybinding: Codable, Equatable {
-    var keycode: Int
+    var keycode: Int          // -1 for a modifiers-only chord (the window picker)
     var modifiers: [String]
-
-    static let defaultModifiers = ["control", "command"]
+    var enabled: Bool? = nil  // nil = on; saved only when it's turned off
 
     // Convert modifier strings to CGEventFlags
     var cgEventFlags: UInt64 {
@@ -19,21 +18,6 @@ struct Keybinding: Codable, Equatable {
             case "command", "cmd": flags |= UInt64(CGEventFlags.maskCommand.rawValue)
             case "option", "alt": flags |= UInt64(CGEventFlags.maskAlternate.rawValue)
             case "shift": flags |= UInt64(CGEventFlags.maskShift.rawValue)
-            default: break
-            }
-        }
-        return flags
-    }
-
-    // Convert modifier strings to NSEvent modifier flags
-    var nsEventModifiers: NSEvent.ModifierFlags {
-        var flags: NSEvent.ModifierFlags = []
-        for mod in modifiers {
-            switch mod.lowercased() {
-            case "control", "ctrl": flags.insert(.control)
-            case "command", "cmd": flags.insert(.command)
-            case "option", "alt": flags.insert(.option)
-            case "shift": flags.insert(.shift)
             default: break
             }
         }
@@ -64,9 +48,9 @@ struct Keybinding: Codable, Equatable {
         }
     }
 
-    // Human-readable display string
-    var displayString: String {
-        (modifierSymbols + [keycodeName]).joined(separator: "+")
+    // The key caps to show: modifiers, then the key (none for a modifiers-only chord)
+    var keyCaps: [String] {
+        modifierSymbols + (keycode >= 0 ? [keycodeName] : [])
     }
 
     // Get key name from keycode
@@ -155,6 +139,10 @@ enum KeybindingAction: String, CaseIterable, Codable {
     case fullscreen = "fullscreen"
     case undo = "undo"
     case redo = "redo"
+    case windowPicker = "windowPicker"
+
+    // Opened by holding modifiers alone; no key.
+    var isModifierChord: Bool { self == .windowPicker }
 
     var displayName: String {
         switch self {
@@ -165,6 +153,7 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .fullscreen: return "Fullscreen"
         case .undo: return "Undo"
         case .redo: return "Redo"
+        case .windowPicker: return "Window Picker"
         }
     }
 
@@ -177,6 +166,7 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .fullscreen: return "rectangle.fill"
         case .undo: return "arrow.uturn.backward"
         case .redo: return "arrow.uturn.forward"
+        case .windowPicker: return "rectangle.stack"
         }
     }
 
@@ -189,19 +179,18 @@ enum KeybindingAction: String, CaseIterable, Codable {
         case .fullscreen: return Keybinding(keycode: kVK_Return, modifiers: ["control", "command"])
         case .undo: return Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "command"])   // the < key
         case .redo: return Keybinding(keycode: kVK_ANSI_Period, modifiers: ["control", "command"])  // the > key
+        case .windowPicker: return Keybinding(keycode: -1, modifiers: ["control", "option", "command"])
         }
     }
 }
 
 // MARK: - Window Picker
 
+// Saved as "windowPicker": {"enabled": ..., "modifiers": [...]}, apart from
+// the key shortcuts, since it has no key.
 struct WindowPickerConfig: Codable, Equatable {
     var enabled: Bool? = nil
     var modifiers: [String]? = nil  // default: control + option + command
-    var style: String? = nil        // "carousel" (default) or "list"
-    var previews: Bool? = nil       // carousel window previews, default on
-
-    static let defaultModifiers = ["control", "option", "command"]
 }
 
 // MARK: - Config Container
@@ -212,13 +201,18 @@ struct KeybindingConfigData: Codable {
 
     static var defaults: KeybindingConfigData {
         var bindings: [String: Keybinding] = [:]
-        for action in KeybindingAction.allCases {
+        for action in KeybindingAction.allCases where !action.isModifierChord {
             bindings[action.rawValue] = action.defaultKeybinding
         }
         return KeybindingConfigData(keybindings: bindings)
     }
 
     func binding(for action: KeybindingAction) -> Keybinding {
+        if action == .windowPicker {
+            return Keybinding(keycode: -1,
+                              modifiers: windowPicker?.modifiers ?? action.defaultKeybinding.modifiers,
+                              enabled: windowPicker?.enabled)
+        }
         if let binding = keybindings[action.rawValue] {
             return binding
         }
@@ -231,7 +225,21 @@ struct KeybindingConfigData: Codable {
     }
 
     mutating func setBinding(_ binding: Keybinding, for action: KeybindingAction) {
-        keybindings[action.rawValue] = binding
+        if action == .windowPicker {
+            windowPicker = WindowPickerConfig(enabled: binding.enabled, modifiers: binding.modifiers)
+        } else {
+            keybindings[action.rawValue] = binding
+        }
+    }
+
+    func isEnabled(_ action: KeybindingAction) -> Bool {
+        binding(for: action).enabled ?? true
+    }
+
+    mutating func setEnabled(_ enabled: Bool, for action: KeybindingAction) {
+        var b = binding(for: action)
+        b.enabled = enabled ? nil : false
+        setBinding(b, for: action)
     }
 }
 
@@ -294,38 +302,12 @@ class KeybindingConfigManager: ObservableObject {
         config = .defaults
     }
 
-    var windowPickerEnabled: Bool {
-        get { config.windowPicker?.enabled ?? true }
-        set {
-            var picker = config.windowPicker ?? WindowPickerConfig()
-            picker.enabled = newValue
-            config.windowPicker = picker
-        }
+    func isEnabled(_ action: KeybindingAction) -> Bool {
+        config.isEnabled(action)
     }
 
-    // "carousel": arrows + Return. "list": numbered list, 1-9.
-    var windowPickerStyle: String {
-        get { config.windowPicker?.style ?? "carousel" }
-        set {
-            var picker = config.windowPicker ?? WindowPickerConfig()
-            picker.style = newValue
-            config.windowPicker = picker
-        }
-    }
-
-    var windowPickerPreviews: Bool {
-        get { config.windowPicker?.previews ?? true }
-        set {
-            var picker = config.windowPicker ?? WindowPickerConfig()
-            picker.previews = newValue
-            config.windowPicker = picker
-        }
-    }
-
-    // e.g. "^ Opt Cmd"
-    var windowPickerShortcut: String {
-        let mods = config.windowPicker?.modifiers ?? WindowPickerConfig.defaultModifiers
-        return Keybinding(keycode: -1, modifiers: mods).modifierSymbols.joined(separator: " ")
+    func setEnabled(_ enabled: Bool, for action: KeybindingAction) {
+        config.setEnabled(enabled, for: action)
     }
 
     func binding(for action: KeybindingAction) -> Keybinding {

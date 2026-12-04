@@ -171,7 +171,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 // ---- Previews ----
 
 - (void)clearPreviews {
-    ++_generation;  // Discard outstanding captures even if previews are enabled again.
+    ++_generation;  // Discard outstanding captures.
     _previewExpiry = 0;
     [_previews removeAllObjects];
 }
@@ -179,19 +179,6 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 - (void)expireClosedPreviewsIfNeeded {
     if (_previewExpiry && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) >= _previewExpiry) {
         [self clearPreviews];
-    }
-}
-
-- (void)setPreviewsEnabled:(BOOL)enabled {
-    if (_previewsEnabled == enabled) return;
-    _previewsEnabled = enabled;
-    if (!enabled) {
-        [self clearPreviews];
-        if (self.isVisible) {
-            for (NSInteger i = 0; i < (NSInteger)_apps.size(); ++i) [self rebuildGroup:i];
-        }
-    } else if (self.isVisible) {
-        [self capturePreviews];
     }
 }
 
@@ -207,7 +194,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 - (void)capturePreviews {
     NSUInteger generation = _generation;
     // Preflight never prompts; the service asks for the permission once at startup.
-    if (!self.previewsEnabled || !CGPreflightScreenCaptureAccess()) return;
+    if (!CGPreflightScreenCaptureAccess()) return;
     if (@available(macOS 14.0, *)) {
         NSMutableSet<NSNumber *> *wanted = [NSMutableSet set];
         for (const auto& a : _apps)
@@ -226,7 +213,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 
 - (void)captureWindows:(NSSet<NSNumber *> *)wanted inContent:(SCShareableContent *)content
             generation:(NSUInteger)generation API_AVAILABLE(macos(14.0)) {
-    if (generation != _generation || !self.isVisible || !self.previewsEnabled) return;
+    if (generation != _generation || !self.isVisible) return;
     __weak WindowCarousel *weakSelf = self;
     for (SCWindow *window in content.windows) {
         NSNumber *number = @(window.windowID);
@@ -255,7 +242,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 
 - (void)storePreview:(NSImage *)preview forWindow:(NSNumber *)number generation:(NSUInteger)generation {
     [self expireClosedPreviewsIfNeeded];
-    if (generation != _generation || !self.previewsEnabled) return;
+    if (generation != _generation) return;
     _previews[number] = preview;
     if (!self.isVisible) return;
     // The front card or one peeking out behind it may show this window.
@@ -271,12 +258,10 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     [_panel orderOut:nil];
     _panel = nil;
     for (auto& a : _apps) a.view = nil;
-    if (self.previewsEnabled) {
-        _previewExpiry = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + kPreviewRetention;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kPreviewRetention), dispatch_get_main_queue(), ^{
-            [self expireClosedPreviewsIfNeeded];
-        });
-    }
+    _previewExpiry = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + kPreviewRetention;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kPreviewRetention), dispatch_get_main_queue(), ^{
+        [self expireClosedPreviewsIfNeeded];
+    });
 }
 
 - (BOOL)containsGlobalPoint:(CGPoint)point {
@@ -441,7 +426,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
         NSView *back = layerView(r, [NSColor colorWithWhite:0.42 - 0.07 * k alpha:1],
                                  [NSColor colorWithWhite:1 alpha:0.45 - 0.1 * k], 1, 8);
         back.layer.masksToBounds = YES;
-        NSImage *preview = (self.previewsEnabled && w.number) ? _previews[@(w.number)] : nil;
+        NSImage *preview = w.number ? _previews[@(w.number)] : nil;
         if (preview) {
             back.layer.contents = preview;
             back.layer.contentsGravity = kCAGravityResizeAspectFill;
@@ -465,7 +450,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
                              [NSColor colorWithWhite:selected ? 0.30 : 0.24 alpha:0.95],
                              border, selected ? 2.5 : 1, 8);
     [group addSubview:card];
-    NSImage *preview = (self.previewsEnabled && front.number) ? _previews[@(front.number)] : nil;
+    NSImage *preview = front.number ? _previews[@(front.number)] : nil;
     if (preview) [self fillCard:card withPreview:preview app:app window:front selected:selected];
     else [self fillCard:card app:app window:front selected:selected];
 

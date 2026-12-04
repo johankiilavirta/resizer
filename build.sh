@@ -18,7 +18,6 @@ SDK="$(xcrun --show-sdk-path)"
 OBJC_SOURCES=(
     WindowResizerUnified.mm
     WindowResizer.mm
-    WindowPicker.mm
     WindowCarousel.mm
 )
 SWIFT_SOURCES=(

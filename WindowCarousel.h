@@ -12,9 +12,6 @@
 @property (nonatomic, readonly, getter=isVisible) BOOL visible;
 // Called with the chosen window (Return, or a click on a card).
 @property (nonatomic, copy) void (^onPick)(const Window& window);
-// Show live window previews (needs Screen Recording permission; without it,
-// or for windows that can't be captured, cards show a sketch instead).
-@property (nonatomic) BOOL previewsEnabled;
 
 - (void)show;
 - (void)hide;

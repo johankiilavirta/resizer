@@ -7,6 +7,8 @@ import Carbon.HIToolbox
 struct KeybindingButton: View {
     @Binding var keybinding: Keybinding
     @Binding var isRecording: Bool
+    /// Record modifiers alone (e.g. ^ Opt Cmd) instead of modifiers + a key.
+    var modifiersOnly = false
     /// Name of another action that already uses this shortcut, or nil if it's free.
     var conflict: (Keybinding) -> String? = { _ in nil }
 
@@ -19,14 +21,11 @@ struct KeybindingButton: View {
         }) {
             HStack(spacing: 4) {
                 if isRecording {
-                    Text(message ?? "Press keys… (Esc to cancel)")
+                    Text(message ?? (modifiersOnly ? "Hold modifiers… (Esc to cancel)" : "Press keys… (Esc to cancel)"))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(message == nil ? Color.orange : Color.red)
                 } else {
-                    ForEach(keybinding.modifierSymbols, id: \.self) { symbol in
-                        keyCap(symbol)
-                    }
-                    keyCap(keybinding.keycodeName)
+                    ForEach(keybinding.keyCaps, id: \.self) { keyCap($0) }
                 }
             }
             .padding(.horizontal, 8)
@@ -39,9 +38,11 @@ struct KeybindingButton: View {
             )
         }
         .buttonStyle(.plain)
+        .help("Click to change the shortcut")
         .background(
             KeyEventCaptureView(
                 isRecording: $isRecording,
+                modifiersOnly: modifiersOnly,
                 onCapture: capture,
                 onCancel: { isRecording = false }
             )
@@ -91,6 +92,7 @@ enum ServicePause {
 
 struct KeyEventCaptureView: NSViewRepresentable {
     @Binding var isRecording: Bool
+    let modifiersOnly: Bool
     let onCapture: (Keybinding) -> Void
     let onCancel: () -> Void
 
@@ -101,6 +103,7 @@ struct KeyEventCaptureView: NSViewRepresentable {
     func updateNSView(_ nsView: KeyCaptureNSView, context: Context) {
         nsView.onCapture = onCapture
         nsView.onCancel = onCancel
+        nsView.modifiersOnly = modifiersOnly
         nsView.isRecording = isRecording
     }
 
@@ -114,10 +117,13 @@ struct KeyEventCaptureView: NSViewRepresentable {
 final class KeyCaptureNSView: NSView {
     var onCapture: ((Keybinding) -> Void)?
     var onCancel: (() -> Void)?
+    var modifiersOnly = false
+    private var heldChord: NSEvent.ModifierFlags = []  // every modifier held since the last release
 
     var isRecording = false {
         didSet {
             guard isRecording != oldValue else { return }
+            heldChord = []
             ServicePause.recordingChanged(isRecording)
             if isRecording {
                 window?.makeFirstResponder(self)
@@ -167,27 +173,46 @@ final class KeyCaptureNSView: NSView {
         }
 
         let keycode = Int(event.keyCode)
-        let flags = event.modifierFlags
-        var modifiers: [String] = []
-        if flags.contains(.control) { modifiers.append("control") }
-        if flags.contains(.command) { modifiers.append("command") }
-        if flags.contains(.option) { modifiers.append("option") }
-        if flags.contains(.shift) { modifiers.append("shift") }
+        let modifiers = Self.names(of: event.modifierFlags)
 
-        // Shortcuts need at least one modifier; a bare Esc cancels.
-        if modifiers.isEmpty {
-            if keycode == kVK_Escape {
-                onCancel?()
-            } else {
-                NSSound.beep()
-            }
+        // A bare Esc cancels.
+        if modifiers.isEmpty && keycode == kVK_Escape {
+            onCancel?()
+            return
+        }
+        // Key shortcuts need at least one modifier; a modifier chord takes no key.
+        if modifiers.isEmpty || modifiersOnly {
+            NSSound.beep()
             return
         }
 
         onCapture?(Keybinding(keycode: keycode, modifiers: modifiers))
     }
 
+    // A modifier chord is recorded when it's let go: everything that was held.
+    // It needs at least two, or a single held key would keep opening the picker.
     override func flagsChanged(with event: NSEvent) {
-        // Modifier keys alone are never a shortcut.
+        guard isRecording, modifiersOnly else { return }
+        let held = event.modifierFlags.intersection([.control, .option, .command, .shift])
+        if !held.isEmpty {
+            heldChord.formUnion(held)
+            return
+        }
+        let chord = Self.names(of: heldChord)
+        heldChord = []
+        if chord.count >= 2 {
+            onCapture?(Keybinding(keycode: -1, modifiers: chord))
+        } else if !chord.isEmpty {
+            NSSound.beep()
+        }
+    }
+
+    private static func names(of flags: NSEvent.ModifierFlags) -> [String] {
+        var modifiers: [String] = []
+        if flags.contains(.control) { modifiers.append("control") }
+        if flags.contains(.option) { modifiers.append("option") }
+        if flags.contains(.command) { modifiers.append("command") }
+        if flags.contains(.shift) { modifiers.append("shift") }
+        return modifiers
     }
 }

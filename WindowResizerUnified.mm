@@ -20,7 +20,6 @@
 #include <os/log.h>
 #include "WindowResizerService.h"
 #include "WindowResizer.h"
-#include "WindowPicker.h"
 #include "WindowCarousel.h"
 
 // Unlike NSLog, these show their arguments in Console / `log show`
@@ -42,6 +41,7 @@ enum class Action { None, ResizeLeft, ResizeRight, Split, Hide, Fullscreen, Undo
 struct Keybinding {
     int keycode;
     CGEventFlags modifiers;
+    bool enabled = true;  // "enabled": false in the config turns the shortcut off
 };
 
 static const std::vector<std::pair<std::string, Action>> kActionNames = {
@@ -59,22 +59,19 @@ static const CGEventFlags kModifierMask =
 
 static std::map<Action, Keybinding> g_keybindings;
 
-// Window picker: press this modifier chord to open it, then 1-9 to pick.
+// Window picker: press this modifier chord to open the carousel.
 static bool g_pickerEnabled = true;
 static CGEventFlags g_pickerModifiers = 0;
-// "carousel" (default): arrows + Return. "list": numbered list, 1-9.
-static bool g_pickerCarousel = true;
-static bool g_pickerPreviews = true;  // carousel window previews (Screen Recording permission)
 static const CGEventFlags kDefaultPickerModifiers =
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
 
-static WindowCarousel *g_carousel = nil;  // carousel style picker
+static WindowCarousel *g_carousel = nil;
 
-// Previews need Screen Recording. Ask once per launch when they're turned on;
+// Previews need Screen Recording. Ask once per launch while the picker is on;
 // macOS only shows its prompt the first time, after that it's System Settings.
 static void requestScreenCaptureIfNeeded() {
     static bool asked = false;
-    if (asked || !g_pickerEnabled || !g_pickerCarousel || !g_pickerPreviews) return;
+    if (asked || !g_pickerEnabled) return;
     if (CGPreflightScreenCaptureAccess()) return;
     asked = true;
     LOG("Window previews need Screen Recording permission; asking");
@@ -120,8 +117,6 @@ static void loadKeybindings() {
     std::map<Action, Keybinding> bindings = defaultKeybindings();
     bool configHasRedo = false;
     bool pickerEnabled = true;
-    bool pickerCarousel = true;
-    bool pickerPreviews = true;
     CGEventFlags pickerModifiers = kDefaultPickerModifiers;
 
     NSData *data = [NSData dataWithContentsOfFile:configPath()];
@@ -138,8 +133,6 @@ static void loadKeybindings() {
             if ([picker isKindOfClass:[NSDictionary class]]) {
                 if ([picker[@"enabled"] isKindOfClass:[NSNumber class]]) pickerEnabled = [picker[@"enabled"] boolValue];
                 if ([picker[@"modifiers"] isKindOfClass:[NSArray class]]) pickerModifiers = parseModifierList(picker[@"modifiers"]);
-                if ([picker[@"style"] isKindOfClass:[NSString class]]) pickerCarousel = ![picker[@"style"] isEqualToString:@"list"];
-                if ([picker[@"previews"] isKindOfClass:[NSNumber class]]) pickerPreviews = [picker[@"previews"] boolValue];
             }
             if ([dict[@"keybindings"] isKindOfClass:[NSDictionary class]]) dict = dict[@"keybindings"];
 
@@ -150,7 +143,9 @@ static void loadKeybindings() {
                 NSArray *mods = b[@"modifiers"];
                 if (![keycode isKindOfClass:[NSNumber class]] || ![mods isKindOfClass:[NSArray class]]) continue;
 
-                bindings[entry.second] = {keycode.intValue, parseModifierList(mods)};
+                NSNumber *enabled = b[@"enabled"];
+                bool on = ![enabled isKindOfClass:[NSNumber class]] || enabled.boolValue;
+                bindings[entry.second] = {keycode.intValue, parseModifierList(mods), on};
                 if (entry.second == Action::Redo) configHasRedo = true;
             }
         }
@@ -164,22 +159,20 @@ static void loadKeybindings() {
     g_keybindings = bindings;
     g_pickerEnabled = pickerEnabled;
     g_pickerModifiers = pickerModifiers ? pickerModifiers : kDefaultPickerModifiers;
-    g_pickerCarousel = pickerCarousel;
-    g_pickerPreviews = pickerPreviews;
-    g_carousel.previewsEnabled = pickerPreviews;
     requestScreenCaptureIfNeeded();
-    LOG("Window picker: %{public}s, style=%{public}s, modifiers=0x%llx", g_pickerEnabled ? "on" : "off",
-        g_pickerCarousel ? "carousel" : "list", (unsigned long long)g_pickerModifiers);
+    LOG("Window picker: %{public}s, modifiers=0x%llx", g_pickerEnabled ? "on" : "off",
+        (unsigned long long)g_pickerModifiers);
     for (const auto& entry : kActionNames) {
         const Keybinding& kb = g_keybindings[entry.second];
-        NSLog(@"[Config] %s -> keycode=%d modifiers=0x%llx", entry.first.c_str(), kb.keycode,
-              (unsigned long long)kb.modifiers);
+        NSLog(@"[Config] %s -> keycode=%d modifiers=0x%llx%s", entry.first.c_str(), kb.keycode,
+              (unsigned long long)kb.modifiers, kb.enabled ? "" : " (off)");
     }
 }
 
 static Action matchAction(int keycode, CGEventFlags flags) {
     for (const auto& entry : g_keybindings) {
-        if (entry.second.keycode == keycode && (flags & kModifierMask) == entry.second.modifiers) {
+        if (entry.second.enabled && entry.second.keycode == keycode &&
+            (flags & kModifierMask) == entry.second.modifiers) {
             return entry.first;
         }
     }
@@ -540,7 +533,6 @@ static void runAction(Action action) {
 // ===============================
 // Window picker
 // ===============================
-static WindowPicker *g_picker = nil;      // list style
 static bool g_pickerKeysReleased = false;  // all modifiers let go since the picker opened
 
 // What switching to `target` changes: the window you're in, and `target` and
@@ -586,17 +578,26 @@ static bool pickerModifiersHeld(CGEventFlags flags) {
 }
 
 static bool pickerVisible() {
-    return g_picker.visible || g_carousel.visible;
+    return g_carousel.visible;
 }
 
 static void showPicker() {
-    if (g_pickerCarousel) [g_carousel show];
-    else [g_picker show];
+    [g_carousel show];
 }
 
 static void hidePicker() {
-    if (g_picker.visible) [g_picker hide];
     if (g_carousel.visible) [g_carousel hide];
+}
+
+// Chord + 1-9: the Nth most recently used window other than the current one.
+static Window recentWindow(int number) {
+    Window current = frontmostWindow();
+    int n = 0;
+    for (const Window& w : windowsFrontToBack(10)) {
+        if (current && w == current) continue;
+        if (++n == number) return w;
+    }
+    return Window();
 }
 
 // Carousel keys: arrows move, Tab/Shift+Tab also move between apps, Return
@@ -661,7 +662,6 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
     if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) {
         // Clicking anywhere outside the picker closes it.
         CGPoint location = CGEventGetLocation(event);
-        if (g_picker.visible && ![g_picker containsGlobalPoint:location]) [g_picker hide];
         if (g_carousel.visible && ![g_carousel containsGlobalPoint:location]) [g_carousel hide];
         return event;
     }
@@ -685,12 +685,11 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
         return nullptr;  // swallow the hotkey so the frontmost app doesn't also get it
     }
 
-    // Window picker: 1-9 while the list is open (any modifiers), or chord + 1-9
-    // directly (either style; the number is the Nth most recent other window).
+    // Window picker chord + 1-9: straight to the Nth most recent other window.
     int digit = digitForKeycode(keycode);
-    if (digit && (g_picker.visible || pickerModifiersHeld(flags))) {
+    if (digit && pickerModifiersHeld(flags)) {
         if (!autorepeat) {
-            Window target = [g_picker windowForNumber:digit];  // resolve now, while the list is on screen
+            Window target = recentWindow(digit);
             if (target) {
                 hidePicker();
                 dispatch_async(dispatch_get_main_queue(), ^{ pickWindow(target); });
@@ -723,8 +722,6 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
 
 - (void)start {
     setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
-    g_picker = [[WindowPicker alloc] init];
-    g_picker.onPick = ^(const Window& w) { pickWindow(w); };
     g_carousel = [[WindowCarousel alloc] init];
     g_carousel.onPick = ^(const Window& w) { pickWindow(w); };
     loadKeybindings();
