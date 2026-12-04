@@ -162,13 +162,26 @@ std::vector<WindowState> snapshotTargets(const Snapshot& snapshot) {
     std::set<std::string> apps;
     for (const auto& s : snapshot) apps.insert(s.bundleID);
 
-    // The windows of the snapshot's apps that are running, front to back. Only
-    // those apps are asked, so other apps (busy or not) don't slow this down.
-    std::map<std::string, std::vector<Candidate>> byApp;
-    for (const auto& bundleID : apps) {
-        for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:nsString(bundleID)]) {
-            for (const Window& w : windowsOfApp(app.processIdentifier)) byApp[bundleID].push_back({w, windowTitle(w)});
+    // The windows of the snapshot's apps that are running, front to back, with
+    // their titles. Only those apps are asked, each on its own thread, so the
+    // slowest of them sets the time and other apps don't matter.
+    std::vector<std::pair<std::string, pid_t>> running;
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if (app.bundleIdentifier && apps.count(app.bundleIdentifier.UTF8String)) {
+            running.push_back({app.bundleIdentifier.UTF8String, app.processIdentifier});
         }
+    }
+    std::vector<std::vector<Candidate>> found(running.size());
+    std::vector<Candidate> *out = found.data();
+    const auto *in = running.data();
+    dispatch_apply(running.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
+        @autoreleasepool {
+            for (const Window& w : windowsOfApp(in[i].second)) out[i].push_back({w, windowTitle(w)});
+        }
+    });
+    std::map<std::string, std::vector<Candidate>> byApp;
+    for (size_t i = 0; i < running.size(); i++) {
+        for (auto& c : found[i]) byApp[running[i].first].push_back(std::move(c));
     }
 
     // Match each saved window to one of its app's windows, most certain first:
