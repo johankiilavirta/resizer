@@ -53,8 +53,6 @@ Ctrl+Cmd+,      : UNDO (the < key, no Shift); again to go further back (20 steps
                   hidden, which ones were in front, and the window you were in.
                   Switching windows with the picker can be undone too.
 Ctrl+Cmd+.      : REDO (the > key, no Shift); cleared by any new action
-                  If your config has no redo entry, redo = the . key with
-                  your undo shortcut's modifiers.
 
 WINDOW PICKER
 Ctrl+Opt+Cmd    : Open the window picker (stays open after you let go).

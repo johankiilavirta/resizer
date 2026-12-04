@@ -18,11 +18,10 @@ static NSDictionary *rectJSON(CGRect r) {
 
 static bool parseRect(id json, CGRect& out) {
     if (![json isKindOfClass:[NSDictionary class]]) return false;
-    NSNumber *x = json[@"x"], *y = json[@"y"], *w = json[@"width"], *h = json[@"height"];
-    for (id n in @[x ?: NSNull.null, y ?: NSNull.null, w ?: NSNull.null, h ?: NSNull.null]) {
-        if (![n isKindOfClass:[NSNumber class]]) return false;
+    for (NSString *key in @[@"x", @"y", @"width", @"height"]) {
+        if (![json[key] isKindOfClass:[NSNumber class]]) return false;
     }
-    out = CGRectMake(x.doubleValue, y.doubleValue, w.doubleValue, h.doubleValue);
+    out = CGRectMake([json[@"x"] doubleValue], [json[@"y"] doubleValue], [json[@"width"] doubleValue], [json[@"height"] doubleValue]);
     return true;
 }
 

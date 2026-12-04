@@ -77,11 +77,9 @@ bool windowIsPlaced(const Window& w, Placement p);
 bool windowFillsScreen(const Window& w);
 
 bool getWindowState(const Window& w, WindowState& out);
-// Put the window back as saved: its app hidden or not, minimized or not, and
-// its frame. Doesn't raise or focus it; stacking order is up to the caller.
-bool restoreWindowState(const WindowState& s);
-// The same for several windows at once; different apps' windows are placed at
-// the same time. Returns how many it restored.
+// Put windows back as saved: their app hidden or not, minimized or not, and
+// their frame; different apps' windows are placed at the same time. Doesn't
+// raise or focus them. Returns how many it restored.
 size_t restoreWindowStates(const std::vector<WindowState>& states);
 
 bool isAppHidden(pid_t pid);

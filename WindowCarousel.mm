@@ -98,8 +98,8 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     NSInteger _slots;
     CGFloat _panelWidth;
     NSMutableDictionary<NSNumber *, NSImage *> *_previews;
-    NSUInteger _generation;
-    uint64_t _previewExpiry;  // monotonic nanoseconds, zero while open or after clearing
+    NSUInteger _generation;  // bumped to drop captures still on their way
+    NSUInteger _hides;       // previews are cleared if the panel stays closed after this hide
 }
 
 - (BOOL)isVisible {
@@ -158,8 +158,6 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     [self refresh];
     NSInteger count = [self windowCount];
     if (count == 0 || (count == 1 && _current)) return;  // nothing to switch to
-    [self expireClosedPreviewsIfNeeded];
-    _previewExpiry = 0;
     ++_generation;
     [self prunePreviews];
     [self buildPanel];
@@ -169,18 +167,6 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 }
 
 // ---- Previews ----
-
-- (void)clearPreviews {
-    ++_generation;  // Discard outstanding captures.
-    _previewExpiry = 0;
-    [_previews removeAllObjects];
-}
-
-- (void)expireClosedPreviewsIfNeeded {
-    if (_previewExpiry && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) >= _previewExpiry) {
-        [self clearPreviews];
-    }
-}
 
 - (void)prunePreviews {
     if (!_previews) _previews = [NSMutableDictionary dictionary];
@@ -241,7 +227,6 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 }
 
 - (void)storePreview:(NSImage *)preview forWindow:(NSNumber *)number generation:(NSUInteger)generation {
-    [self expireClosedPreviewsIfNeeded];
     if (generation != _generation) return;
     _previews[number] = preview;
     if (!self.isVisible) return;
@@ -258,9 +243,12 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     [_panel orderOut:nil];
     _panel = nil;
     for (auto& a : _apps) a.view = nil;
-    _previewExpiry = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + kPreviewRetention;
+    // Keep the previews a few seconds for a quick reopen, then let them go.
+    NSUInteger hide = ++_hides;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kPreviewRetention), dispatch_get_main_queue(), ^{
-        [self expireClosedPreviewsIfNeeded];
+        if (hide != self->_hides || self.isVisible) return;
+        ++self->_generation;  // and drop captures still on their way
+        [self->_previews removeAllObjects];
     });
 }
 
@@ -450,9 +438,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
                              [NSColor colorWithWhite:selected ? 0.30 : 0.24 alpha:0.95],
                              border, selected ? 2.5 : 1, 8);
     [group addSubview:card];
-    NSImage *preview = front.number ? _previews[@(front.number)] : nil;
-    if (preview) [self fillCard:card withPreview:preview app:app window:front selected:selected];
-    else [self fillCard:card app:app window:front selected:selected];
+    [self fillCard:card preview:(front.number ? _previews[@(front.number)] : nil) app:app window:front selected:selected];
 
     // Window title under the card (app name if the window has none).
     NSTextField *title = label(front.title.length ? front.title : app.name,
@@ -477,11 +463,31 @@ static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
     return status;
 }
 
-// App icon in the top-left corner and the status pill top-right, shared by both card kinds.
-- (void)decorateCard:(NSView *)card app:(const CarouselApp&)app window:(const CarouselWindow&)w selected:(bool)selected {
+// The captured window, or without one an empty card with the app name in the
+// middle; the app icon top left and the status pill top right either way.
+- (void)fillCard:(NSView *)card preview:(NSImage *)preview app:(const CarouselApp&)app
+          window:(const CarouselWindow&)w selected:(bool)selected {
     CGFloat width = card.frame.size.width, height = card.frame.size.height;
-    CGFloat iconSize = selected ? 26 : 22;
+    bool stale = app.hidden || w.minimized;
+    if (preview) {
+        card.layer.contents = preview;
+        card.layer.contentsGravity = kCAGravityResizeAspectFill;
+        card.layer.masksToBounds = YES;
+        card.layer.backgroundColor = NSColor.blackColor.CGColor;
+        // An older capture: dim it a little.
+        if (stale) [card addSubview:layerView(card.bounds, [NSColor colorWithWhite:0 alpha:0.3], NSColor.clearColor, 0, 0)];
+    } else {
+        NSTextField *name = label(app.name, [NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+                                  stale ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor);
+        name.alignment = NSTextAlignmentCenter;
+        name.lineBreakMode = NSLineBreakByTruncatingTail;
+        [name sizeToFit];
+        CGFloat h = name.frame.size.height;
+        name.frame = NSMakeRect(10, round((height - h) / 2) - 4, width - 20, h);
+        [card addSubview:name];
+    }
 
+    CGFloat iconSize = selected ? 26 : 22;
     NSImageView *icon = [NSImageView imageViewWithImage:app.icon];
     icon.imageScaling = NSImageScaleProportionallyUpOrDown;
     icon.frame = NSMakeRect(5, height - iconSize - 5, iconSize, iconSize);
@@ -492,8 +498,7 @@ static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
     icon.shadow = shadow;
     [card addSubview:icon];
 
-    NSString *status = cardStatus(app, w);
-    if (status) {
+    if (NSString *status = cardStatus(app, w)) {
         NSTextField *s = label(status, [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold], NSColor.whiteColor);
         [s sizeToFit];
         CGFloat pillWidth = s.frame.size.width + 12;
@@ -503,34 +508,6 @@ static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
         [pill addSubview:s];
         [card addSubview:pill];
     }
-}
-
-// The captured window.
-- (void)fillCard:(NSView *)card withPreview:(NSImage *)preview app:(const CarouselApp&)app
-          window:(const CarouselWindow&)w selected:(bool)selected {
-    card.layer.contents = preview;
-    card.layer.contentsGravity = kCAGravityResizeAspectFill;
-    card.layer.masksToBounds = YES;
-    card.layer.backgroundColor = NSColor.blackColor.CGColor;
-    if (app.hidden || w.minimized) {
-        // An older capture: dim it a little.
-        [card addSubview:layerView(card.bounds, [NSColor colorWithWhite:0 alpha:0.3], NSColor.clearColor, 0, 0)];
-    }
-    [self decorateCard:card app:app window:w selected:selected];
-}
-
-// No capture: an empty window with the app name in the middle.
-- (void)fillCard:(NSView *)card app:(const CarouselApp&)app window:(const CarouselWindow&)w selected:(bool)selected {
-    CGFloat width = card.frame.size.width, height = card.frame.size.height;
-    NSTextField *name = label(app.name, [NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
-                              (app.hidden || w.minimized) ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor);
-    name.alignment = NSTextAlignmentCenter;
-    name.lineBreakMode = NSLineBreakByTruncatingTail;
-    [name sizeToFit];
-    CGFloat h = name.frame.size.height;
-    name.frame = NSMakeRect(10, round((height - h) / 2) - 4, width - 20, h);
-    [card addSubview:name];
-    [self decorateCard:card app:app window:w selected:selected];
 }
 
 @end

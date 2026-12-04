@@ -7,13 +7,11 @@ struct KeybindingSettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
             headerView
 
             Divider()
                 .opacity(0.5)
 
-            // Keybindings list
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(KeybindingAction.allCases, id: \.self) { action in
@@ -26,7 +24,6 @@ struct KeybindingSettingsView: View {
             Divider()
                 .opacity(0.5)
 
-            // Footer with reset button
             footerView
         }
         .frame(width: 340, height: 612)
@@ -94,12 +91,12 @@ struct KeybindingRow: View {
     @State private var isRecording = false
     @State private var justTaken = false
 
-    private var isEnabled: Bool { configManager.isEnabled(action) }
+    private var isEnabled: Bool { configManager.config.isEnabled(action) }
 
     private var binding: Binding<Keybinding> {
         Binding(
-            get: { configManager.binding(for: action) },
-            set: { configManager.setBinding($0, for: action) }
+            get: { configManager.config.binding(for: action) },
+            set: { configManager.config.setBinding($0, for: action) }
         )
     }
 
@@ -130,7 +127,7 @@ struct KeybindingRow: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 guard !isRecording else { return }
-                configManager.setEnabled(!isEnabled, for: action)
+                configManager.config.setEnabled(!isEnabled, for: action)
             }
 
             if action == .restoreSnapshot {
@@ -149,7 +146,7 @@ struct KeybindingRow: View {
                 keybinding: binding,
                 isRecording: $isRecording,
                 modifiersOnly: action.isModifierChord,
-                conflict: { configManager.action(using: $0, otherThan: action)?.displayName }
+                conflict: { configManager.config.action(using: $0, otherThan: action)?.displayName }
             )
             .opacity(isEnabled || isRecording ? 1 : 0.4)
         }

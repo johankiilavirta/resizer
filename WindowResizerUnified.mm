@@ -8,7 +8,6 @@
 // The event tap callback only decides whether a key is a hotkey and queues the
 // action, so it always returns quickly.
 #import <Cocoa/Cocoa.h>
-#import <ApplicationServices/ApplicationServices.h>
 #import <CoreServices/CoreServices.h>
 #include <algorithm>
 #include <deque>
@@ -31,8 +30,6 @@ static os_log_t serviceLog() {
     return log;
 }
 #define LOG(fmt, ...) os_log(serviceLog(), fmt, ##__VA_ARGS__)
-
-static NSString *const kFinderBundleID = @"com.apple.finder";
 
 // ===============================
 // Actions & keybindings
@@ -139,50 +136,34 @@ static NSString *configPath() {
 
 static void loadKeybindings() {
     std::map<Action, Keybinding> bindings = defaultKeybindings();
-    bool configHasRedo = false;
     bool pickerEnabled = true;
     CGEventFlags pickerModifiers = kDefaultPickerModifiers;
     Snapshot snapshot;
 
     NSData *data = [NSData dataWithContentsOfFile:configPath()];
-    if (data) {
-        NSError *error = nil;
-        id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
-        if (![root isKindOfClass:[NSDictionary class]]) {
-            NSLog(@"[Config] Ignoring unreadable config (%@), using defaults", error.localizedDescription);
-        } else {
-            // The settings app writes {"keybindings": {...}}; also accept the
-            // bindings at the top level, as older READMEs showed.
-            NSDictionary *dict = root;
-            NSDictionary *picker = dict[@"windowPicker"];
-            if ([picker isKindOfClass:[NSDictionary class]]) {
-                if ([picker[@"enabled"] isKindOfClass:[NSNumber class]]) pickerEnabled = [picker[@"enabled"] boolValue];
-                if ([picker[@"modifiers"] isKindOfClass:[NSArray class]]) pickerModifiers = parseModifierList(picker[@"modifiers"]);
-            }
-            NSArray *snapshots = dict[@"snapshots"];
-            if ([snapshots isKindOfClass:[NSArray class]] && [snapshots.firstObject isKindOfClass:[NSDictionary class]]) {
-                snapshot = parseSnapshot(((NSDictionary *)snapshots.firstObject)[@"windows"]);
-            }
-            if ([dict[@"keybindings"] isKindOfClass:[NSDictionary class]]) dict = dict[@"keybindings"];
-
-            for (const auto& entry : kActionNames) {
-                NSDictionary *b = dict[@(entry.first.c_str())];
-                if (![b isKindOfClass:[NSDictionary class]]) continue;
-                NSNumber *keycode = b[@"keycode"];
-                NSArray *mods = b[@"modifiers"];
-                if (![keycode isKindOfClass:[NSNumber class]] || ![mods isKindOfClass:[NSArray class]]) continue;
-
-                NSNumber *enabled = b[@"enabled"];
-                bool on = ![enabled isKindOfClass:[NSNumber class]] || enabled.boolValue;
-                bindings[entry.second] = {keycode.intValue, parseModifierList(mods), on};
-                if (entry.second == Action::Redo) configHasRedo = true;
-            }
+    NSDictionary *root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([root isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *picker = root[@"windowPicker"];
+        if ([picker isKindOfClass:[NSDictionary class]]) {
+            if ([picker[@"enabled"] isKindOfClass:[NSNumber class]]) pickerEnabled = [picker[@"enabled"] boolValue];
+            if ([picker[@"modifiers"] isKindOfClass:[NSArray class]]) pickerModifiers = parseModifierList(picker[@"modifiers"]);
         }
-    }
-
-    // Configs from before redo existed: redo = the . key with your undo's modifiers.
-    if (!configHasRedo) {
-        bindings[Action::Redo] = {47, bindings[Action::Undo].modifiers};
+        NSArray *snapshots = root[@"snapshots"];
+        if ([snapshots isKindOfClass:[NSArray class]] && [snapshots.firstObject isKindOfClass:[NSDictionary class]]) {
+            snapshot = parseSnapshot(((NSDictionary *)snapshots.firstObject)[@"windows"]);
+        }
+        NSDictionary *keys = root[@"keybindings"];
+        for (const auto& entry : kActionNames) {
+            NSDictionary *b = [keys isKindOfClass:[NSDictionary class]] ? keys[@(entry.first.c_str())] : nil;
+            if (![b isKindOfClass:[NSDictionary class]]) continue;
+            NSNumber *keycode = b[@"keycode"], *enabled = b[@"enabled"];
+            NSArray *mods = b[@"modifiers"];
+            if (![keycode isKindOfClass:[NSNumber class]] || ![mods isKindOfClass:[NSArray class]]) continue;
+            bool on = ![enabled isKindOfClass:[NSNumber class]] || enabled.boolValue;
+            bindings[entry.second] = {keycode.intValue, parseModifierList(mods), on};
+        }
+    } else if (data) {
+        LOG("Config: can't read config.json, using defaults");
     }
 
     g_keybindings = bindings;
@@ -190,14 +171,7 @@ static void loadKeybindings() {
     g_pickerModifiers = pickerModifiers ? pickerModifiers : kDefaultPickerModifiers;
     g_snapshot = snapshot;
     requestScreenCaptureIfNeeded();
-    LOG("Snapshot: %zu windows", g_snapshot.size());
-    LOG("Window picker: %{public}s, modifiers=0x%llx", g_pickerEnabled ? "on" : "off",
-        (unsigned long long)g_pickerModifiers);
-    for (const auto& entry : kActionNames) {
-        const Keybinding& kb = g_keybindings[entry.second];
-        NSLog(@"[Config] %s -> keycode=%d modifiers=0x%llx%s", entry.first.c_str(), kb.keycode,
-              (unsigned long long)kb.modifiers, kb.enabled ? "" : " (off)");
-    }
+    LOG("Config loaded: picker %{public}s, snapshot of %zu windows", g_pickerEnabled ? "on" : "off", g_snapshot.size());
 }
 
 static Action matchAction(int keycode, CGEventFlags flags) {
@@ -218,7 +192,6 @@ static void configChanged(ConstFSEventStreamRef, void *, size_t count, void *pat
     NSArray *changed = (__bridge NSArray *)paths;
     for (NSString *path in changed) {
         if ([path.lastPathComponent isEqualToString:@"config.json"]) {
-            NSLog(@"[Config] Change detected, reloading");
             loadKeybindings();
             return;
         }
@@ -233,7 +206,7 @@ static void startConfigWatcher() {
                                          (__bridge CFArrayRef)paths, kFSEventStreamEventIdSinceNow, 0.2,
                                          kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes);
     if (!g_configStream) {
-        NSLog(@"[Config] Could not watch %@", configDirectory());
+        LOG("Config: can't watch %{public}@", configDirectory());
         return;
     }
     FSEventStreamSetDispatchQueue(g_configStream, dispatch_get_main_queue());
@@ -259,22 +232,16 @@ struct HistoryStep {
 static std::deque<Window> g_recentWindows;  // most recently focused first, no duplicates
 static std::deque<HistoryStep> g_undo;      // most recent first
 static std::deque<HistoryStep> g_redo;      // most recent first; cleared by any new action
-static std::vector<Window> g_lastSplit;              // {left, right} from the last split
-static std::vector<WindowState> g_lastHide;          // what the last hide hid, for unhide to bring back
-static Window g_lastHideFocus;                       // the window you were in when you hid them
-
-// The settings panel is part of this app.
-static bool isOwnApp(pid_t pid) {
-    return pid == getpid();
-}
+static std::vector<Window> g_lastSplit;     // {first, second} from the last split
+static HistoryStep g_lastHide;              // how things were before the last hide, for unhide
 
 static bool isFinder(pid_t pid) {
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    return app && [app.bundleIdentifier isEqualToString:kFinderBundleID];
+    return [[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier
+        isEqualToString:@"com.apple.finder"];
 }
 
 static void noteFocusedWindow(const Window& w) {
-    if (!w || isOwnApp(w.pid)) return;
+    if (!w || w.pid == getpid()) return;  // not our settings panel
     for (auto it = g_recentWindows.begin(); it != g_recentWindows.end(); ++it) {
         if (*it == w) { g_recentWindows.erase(it); break; }
     }
@@ -286,13 +253,6 @@ static void pruneRecentWindows() {
     for (auto it = g_recentWindows.begin(); it != g_recentWindows.end();) {
         it = isWindowAlive(*it) ? it + 1 : g_recentWindows.erase(it);
     }
-}
-
-// Asked live at the moment of the hotkey, not taken from tracked state.
-static Window currentWindow() {
-    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-    if (!front || isOwnApp(front.processIdentifier)) return Window();
-    return focusedWindowOfApp(front.processIdentifier);
 }
 
 static AXObserverRef g_observer = nullptr;
@@ -336,31 +296,23 @@ static void observeApp(pid_t pid) {
 // aren't on screen (minimized, hidden app, another Space) go last.
 static void sortFrontToBack(std::vector<WindowState>& states) {
     std::vector<CGWindowID> order = onScreenWindowIDs();
-    auto rank = [&](const WindowState& s) {
-        CGWindowID id = windowNumber(s.window);
-        for (size_t i = 0; i < order.size(); i++) {
-            if (order[i] == id) return i;
-        }
-        return order.size();
-    };
-    std::vector<std::pair<size_t, WindowState>> ranked;
-    for (const auto& s : states) ranked.push_back({rank(s), s});
-    std::stable_sort(ranked.begin(), ranked.end(),
-                     [](const auto& a, const auto& b) { return a.first < b.first; });
-    states.clear();
-    for (const auto& r : ranked) states.push_back(r.second);
+    std::vector<std::pair<long, WindowState>> ranked;
+    for (const auto& s : states) {
+        ranked.push_back({std::find(order.begin(), order.end(), windowNumber(s.window)) - order.begin(), s});
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (size_t i = 0; i < states.size(); i++) states[i] = ranked[i].second;
 }
 
 static HistoryStep captureStep(const std::vector<Window>& windows) {
     HistoryStep step;
     for (const auto& w : windows) {
-        bool seen = false;
-        for (const auto& s : step.windows) seen = seen || s.window == w;
+        bool seen = std::any_of(step.windows.begin(), step.windows.end(), [&](const auto& s) { return s.window == w; });
         WindowState s;
         if (!seen && getWindowState(w, s)) step.windows.push_back(s);
     }
     sortFrontToBack(step.windows);
-    step.focused = currentWindow();
+    step.focused = frontmostWindow();
     return step;
 }
 
@@ -370,10 +322,12 @@ static void pushBounded(std::deque<HistoryStep>& stack, const HistoryStep& step)
     if (stack.size() > kMaxUndo) stack.pop_back();
 }
 
-// Called by every action before it changes anything.
-static void pushUndo(const std::vector<Window>& windows) {
-    pushBounded(g_undo, captureStep(windows));
+// Called by every action before it changes anything. Returns the saved step.
+static HistoryStep pushUndo(const std::vector<Window>& windows) {
+    HistoryStep step = captureStep(windows);
+    pushBounded(g_undo, step);
     g_redo.clear();  // a new action starts a new history branch
+    return step;
 }
 
 // Put the windows back as the step saved them: hidden / minimized / frame,
@@ -391,42 +345,10 @@ static size_t restoreStep(const HistoryStep& step) {
 }
 
 static void place(Placement p) {
-    Window w = currentWindow();
+    Window w = frontmostWindow();
     if (!w) return;
     pushUndo({w});
     placeWindow(w, p);
-}
-
-// If the apps the last hide hid are still hidden, bring their windows back
-// exactly where they were. Returns true if it did.
-static bool restoreLastHide() {
-    std::vector<WindowState> hidden;
-    hidden.swap(g_lastHide);
-    Window focus = g_lastHideFocus;
-    g_lastHideFocus = Window();
-
-    bool anyStillHidden = false;
-    std::vector<Window> windows;
-    for (const auto& s : hidden) {
-        if (!isWindowAlive(s.window)) continue;
-        windows.push_back(s.window);
-        if (isAppHidden(s.window.pid)) anyStillHidden = true;
-    }
-    if (!anyStillHidden) return false;
-
-    pushUndo(windows);
-    for (const auto& w : windows) unhideApp(w.pid);
-    usleep(100000);  // let the apps finish unhiding before moving their windows
-
-    for (const auto& s : hidden) {
-        if (!isWindowAlive(s.window)) continue;
-        setWindowFrame(s.window, s.frame);
-        raiseWindow(s.window);
-    }
-    // Unhiding doesn't activate the apps; without this, focus stays wherever
-    // macOS moved it on hide, and the next hide acts on that app instead.
-    if (isWindowAlive(focus)) focusWindow(focus);
-    return true;
 }
 
 // The window you're in and the one you were in before it, each on half the
@@ -434,7 +356,7 @@ static bool restoreLastHide() {
 // left (or higher up) goes first; if the two are already split that way, they
 // swap. The window you're in stays on top.
 static void split(bool stacked) {
-    Window current = currentWindow();
+    Window current = frontmostWindow();
     noteFocusedWindow(current);
     pruneRecentWindows();
 
@@ -469,16 +391,29 @@ static void split(bool stacked) {
     g_lastSplit = {first, second};
 }
 
-// Up undoes Down: bring back what the last hide hid.
+// Up undoes Down: bring back what the last hide hid, as it was, if those apps
+// are still hidden.
 static void unhide() {
-    if (!restoreLastHide()) {
+    HistoryStep hidden;
+    std::swap(hidden, g_lastHide);
+    std::vector<Window> windows;
+    bool anyStillHidden = false;
+    for (const auto& s : hidden.windows) {
+        if (!isWindowAlive(s.window)) continue;
+        windows.push_back(s.window);
+        anyStillHidden = anyStillHidden || isAppHidden(s.window.pid);
+    }
+    if (!anyStillHidden) {
         LOG("Unhide: nothing hidden by the last hide");
         NSBeep();
+        return;
     }
+    pushUndo(windows);
+    restoreStep(hidden);
 }
 
 static void hide() {
-    Window current = currentWindow();
+    Window current = frontmostWindow();
     if (!current) return;
 
     // Hide the split pair only if you're in one of its windows and haven't
@@ -502,21 +437,15 @@ static void hide() {
     }
     if (toHide.empty()) return;
 
-    pushUndo(toHide);
-    std::vector<WindowState> before;
-    for (const auto& w : toHide) {
-        WindowState s;
-        if (getWindowState(w, s)) before.push_back(s);
-    }
+    g_lastHide = pushUndo(toHide);
     for (const auto& w : toHide) hideApp(w.pid);
-    g_lastHide = before;
-    g_lastHideFocus = current;
 }
 
 // Move one step from `from` to `to`: remember how the windows are now (so
 // the step can be reversed), then put them back as they were. Steps whose
 // windows have all been closed are skipped.
 static void moveInHistory(std::deque<HistoryStep>& from, std::deque<HistoryStep>& to) {
+    if (from.empty()) LOG("History: nothing to go back to (a new action clears redo; a restart clears both)");
     while (!from.empty()) {
         HistoryStep saved = from.front();
         from.pop_front();
@@ -535,18 +464,6 @@ static void moveInHistory(std::deque<HistoryStep>& from, std::deque<HistoryStep>
         LOG("Restored %zu of %zu window(s)", restored, saved.windows.size());
         return;
     }
-}
-
-static void undo() {
-    LOG("Undo: %zu step(s) to undo, %zu to redo", g_undo.size(), g_redo.size());
-    if (g_undo.empty()) LOG("Undo: nothing to undo (history is empty, e.g. after a restart)");
-    moveInHistory(g_undo, g_redo);
-}
-
-static void redo() {
-    LOG("Redo: %zu step(s) to redo, %zu to undo", g_redo.size(), g_undo.size());
-    if (g_redo.empty()) LOG("Redo: nothing to redo (any new action clears it)");
-    moveInHistory(g_redo, g_undo);
 }
 
 // Put the saved windows back, each over the windows that aren't in the
@@ -590,8 +507,8 @@ static void runAction(Action action) {
         case Action::SplitStacked: split(true); break;
         case Action::Hide: hide(); break;
         case Action::Unhide: unhide(); break;
-        case Action::Undo: undo(); break;
-        case Action::Redo: redo(); break;
+        case Action::Undo: moveInHistory(g_undo, g_redo); break;
+        case Action::Redo: moveInHistory(g_redo, g_undo); break;
         case Action::RestoreSnapshot: restoreSnapshot(); break;
         case Action::None: break;
     }
@@ -607,7 +524,7 @@ static bool g_pickerKeysReleased = false;  // all modifiers let go since the pic
 // app is hidden, or it's on another Space, only `target` and your window.
 static std::vector<Window> windowsAffectedByPick(const Window& target) {
     std::vector<Window> result;
-    Window current = currentWindow();
+    Window current = frontmostWindow();
     if (current) result.push_back(current);
     if (!isAppHidden(target.pid) && !isWindowMinimized(target)) {
         std::vector<Window> inFront;
@@ -640,18 +557,6 @@ static int digitForKeycode(int keycode) {
 
 static bool pickerModifiersHeld(CGEventFlags flags) {
     return g_pickerEnabled && g_pickerModifiers && modifiersMatch(flags, g_pickerModifiers);
-}
-
-static bool pickerVisible() {
-    return g_carousel.visible;
-}
-
-static void showPicker() {
-    [g_carousel show];
-}
-
-static void hidePicker() {
-    if (g_carousel.visible) [g_carousel hide];
 }
 
 // Chord + 1-9: the Nth most recently used window other than the current one.
@@ -720,9 +625,9 @@ static void modifiersChanged(CGEventFlags flags) {
     CGEventFlags mods = flags & kModifierMask;
     chordModifiersChanged(flags);
 
-    if (!pickerVisible()) {
+    if (!g_carousel.visible) {
         if (pickerModifiersHeld(flags)) {
-            showPicker();
+            [g_carousel show];
             g_pickerKeysReleased = false;
         }
         return;
@@ -734,7 +639,7 @@ static void modifiersChanged(CGEventFlags flags) {
     }
     CGEventFlags closeMods = g_keybindings[Action::ResizeLeft].modifiers;
     if (g_pickerKeysReleased && closeMods && (mods & closeMods) == closeMods) {
-        hidePicker();
+        [g_carousel hide];
     }
 }
 
@@ -746,7 +651,7 @@ static bool g_paused = false;  // hotkeys pass through while the settings panel 
 
 static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef event, void *) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        NSLog(@"Event tap was disabled, re-enabling");
+        LOG("Event tap was disabled, re-enabling");
         if (g_eventTap) CGEventTapEnable(g_eventTap, true);
         return event;
     }
@@ -760,7 +665,7 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
         g_chordInterrupted = true;
         // Clicking anywhere outside the picker closes it.
         CGPoint location = CGEventGetLocation(event);
-        if (g_carousel.visible && ![g_carousel containsGlobalPoint:location]) [g_carousel hide];
+        if (![g_carousel containsGlobalPoint:location]) [g_carousel hide];
         return event;
     }
     if (type != kCGEventKeyDown) return event;
@@ -776,7 +681,7 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
 
     Action action = matchAction(keycode, flags);
     if (action != Action::None) {
-        hidePicker();
+        [g_carousel hide];
         // Holding the keys down shouldn't repeat the action.
         if (!autorepeat) {
             dispatch_async(dispatch_get_main_queue(), ^{ runAction(action); });
@@ -790,7 +695,7 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
         if (!autorepeat) {
             Window target = recentWindow(digit);
             if (target) {
-                hidePicker();
+                [g_carousel hide];
                 dispatch_async(dispatch_get_main_queue(), ^{ pickWindow(target); });
             } else {
                 NSBeep();  // no window with that number
@@ -799,10 +704,10 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
         return nullptr;
     }
 
-    if (pickerVisible()) {
+    if (g_carousel.visible) {
         // Esc closes it. Any other key (e.g. another app's Ctrl+Opt+Cmd
         // shortcut, or just typing) closes it and goes through as normal.
-        hidePicker();
+        [g_carousel hide];
         if (keycode == 53) return nullptr;
     }
     return event;
@@ -811,51 +716,29 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
 // ===============================
 // Service
 // ===============================
-@interface WindowResizerService : NSObject
-- (void)start;
-@end
-
-@implementation WindowResizerService {
-    BOOL _promptedForAccessibility;
+static void followApp(pid_t pid) {
+    noteFocusedWindow(focusedWindowOfApp(pid));
+    observeApp(pid);
 }
 
-- (void)start {
-    setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
-    g_carousel = [[WindowCarousel alloc] init];
-    g_carousel.onPick = ^(const Window& w) { pickWindow(w); };
-    loadKeybindings();
-    startConfigWatcher();
-
-    NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
-    [workspace.notificationCenter addObserver:self
-                                     selector:@selector(applicationDidActivate:)
-                                         name:NSWorkspaceDidActivateApplicationNotification
-                                       object:nil];
-
-    [self waitForAccessibilityThenStart];
-}
-
-// Prompts once, then polls until permission is granted and the event tap can
-// be created. The settings panel works meanwhile.
-- (void)waitForAccessibilityThenStart {
+// Prompts once, then retries every 2 seconds until Accessibility is granted
+// and the event tap can be created. The settings panel works meanwhile.
+static void startWhenTrusted() {
+    static bool prompted = false;
     if (!AXIsProcessTrusted()) {
-        if (!_promptedForAccessibility) {
-            _promptedForAccessibility = YES;
-            NSLog(@"Waiting for Accessibility permission (System Settings > Privacy & Security > Accessibility > WindowResizer)");
-            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
-            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+        if (!prompted) {
+            prompted = true;
+            LOG("Waiting for Accessibility permission (System Settings > Privacy & Security > Accessibility)");
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
         }
-        [self performSelector:@selector(waitForAccessibilityThenStart) withObject:nil afterDelay:2.0];
-        return;
+    } else {
+        g_eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                                      CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventFlagsChanged) |
+                                          CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown),
+                                      eventCallback, nullptr);
     }
-
-    g_eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-                                  CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventFlagsChanged) |
-                                      CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown),
-                                  eventCallback, nullptr);
     if (!g_eventTap) {
-        NSLog(@"Could not create event tap yet, retrying");
-        [self performSelector:@selector(waitForAccessibilityThenStart) withObject:nil afterDelay:2.0];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ startWhenTrusted(); });
         return;
     }
 
@@ -864,29 +747,30 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
     CFRelease(source);
     CGEventTapEnable(g_eventTap, true);
 
-    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-    if (front) {
-        noteFocusedWindow(focusedWindowOfApp(front.processIdentifier));
-        observeApp(front.processIdentifier);
+    if (NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication]) {
+        followApp(front.processIdentifier);
     }
     NSLog(@"WindowResizer started, listening for shortcuts");
 }
 
-- (void)applicationDidActivate:(NSNotification *)notification {
-    NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
-    if (!app) return;
-    noteFocusedWindow(focusedWindowOfApp(app.processIdentifier));
-    observeApp(app.processIdentifier);
-}
-
-@end
-
-static WindowResizerService *g_service = nil;
-
 void WindowResizerServiceStart(void) {
-    if (g_service) return;
-    g_service = [[WindowResizerService alloc] init];
-    [g_service start];
+    static bool started = false;
+    if (started) return;
+    started = true;
+
+    setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
+    g_carousel = [[WindowCarousel alloc] init];
+    g_carousel.onPick = ^(const Window& w) { pickWindow(w); };
+    loadKeybindings();
+    startConfigWatcher();
+    [[NSWorkspace sharedWorkspace].notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                                                                  object:nil
+                                                                   queue:NSOperationQueue.mainQueue
+                                                              usingBlock:^(NSNotification *note) {
+        NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+        if (app) followApp(app.processIdentifier);
+    }];
+    startWhenTrusted();
 }
 
 void WindowResizerServiceSetPaused(bool paused) {
