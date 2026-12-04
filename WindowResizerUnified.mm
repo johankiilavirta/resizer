@@ -236,7 +236,7 @@ static std::vector<Window> g_lastSplit;     // {first, second} from the last spl
 static HistoryStep g_lastHide;              // how things were before the last hide, for unhide
 
 static bool isFinder(pid_t pid) {
-    return [[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier
+    return [runningApp(pid).bundleIdentifier
         isEqualToString:@"com.apple.finder"];
 }
 
@@ -540,7 +540,7 @@ static std::vector<Window> windowsAffectedByPick(const Window& target) {
 }
 
 static void pickWindow(const Window& w) {
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
+    NSRunningApplication *app = runningApp(w.pid);
     LOG("Picker: bringing %{public}@ forward", app.localizedName);
     pushUndo(windowsAffectedByPick(w));
     bringToFront(w);

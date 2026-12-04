@@ -65,6 +65,13 @@ void setAccessibilityTimeout(float seconds) {
     CFRelease(systemWide);
 }
 
+NSRunningApplication *runningApp(pid_t pid) {
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if (app.processIdentifier == pid) return app;
+    }
+    return nil;
+}
+
 // ===============================
 // Window lookup
 // ===============================
@@ -335,7 +342,7 @@ bool windowFillsScreen(const Window& w) {
 // Hide / restore
 // ===============================
 bool isAppHidden(pid_t pid) {
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSRunningApplication *app = runningApp(pid);
     return app && app.isHidden;
 }
 
@@ -349,7 +356,7 @@ static bool setHiddenAX(pid_t pid, bool hidden) {
 }
 
 bool hideApp(pid_t pid) {
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSRunningApplication *app = runningApp(pid);
     if (!app) return false;
     if ([app hide] || setHiddenAX(pid, true)) return true;
     os_log(libLog(), "Failed to hide %{public}@", app.localizedName);
@@ -357,7 +364,7 @@ bool hideApp(pid_t pid) {
 }
 
 bool unhideApp(pid_t pid) {
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSRunningApplication *app = runningApp(pid);
     return app && (!app.isHidden || [app unhide] || setHiddenAX(pid, false));
 }
 
@@ -467,7 +474,7 @@ std::vector<Window> windowsOfApp(pid_t pid) {
 }
 
 static bool isRegularApp(pid_t pid) {
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSRunningApplication *app = runningApp(pid);
     return app && app.activationPolicy == NSApplicationActivationPolicyRegular && pid != getpid();
 }
 

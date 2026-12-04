@@ -53,6 +53,15 @@ struct WindowState {
 
 enum class Placement { Left, Right, Top, Bottom, Full };
 
+#ifdef __OBJC__
+@class NSRunningApplication;
+// The app with this pid, from NSWorkspace's list. Its objects are kept up to
+// date for us, so reading isHidden or activationPolicy is free; a fresh object
+// (runningApplicationWithProcessIdentifier) asks Launch Services, ~75 us each.
+// Main thread.
+NSRunningApplication *runningApp(pid_t pid);
+#endif
+
 // Bound how long any accessibility call may block on an unresponsive app.
 void setAccessibilityTimeout(float seconds);
 

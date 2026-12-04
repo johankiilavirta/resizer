@@ -127,7 +127,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
             if (a.pid == w.pid) { app = &a; break; }
         }
         if (!app) {
-            NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
+            NSRunningApplication *running = runningApp(w.pid);
             CarouselApp a;
             a.pid = w.pid;
             a.name = running.localizedName ?: @"Unknown";

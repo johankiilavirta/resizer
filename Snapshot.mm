@@ -72,7 +72,7 @@ NSString *captureSnapshotJSON() {
     std::vector<CGRect> inFront;  // frames of every window looked at so far
     for (const Window& w : onScreenWindowsFrontToBack(kMaxOnScreenWindows)) {
         if (windows.count >= kMaxSnapshotWindows) break;
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
+        NSRunningApplication *app = runningApp(w.pid);
         WindowInfo info;
         if (!getWindowInfo(w, info)) continue;
         CGRect frame = info.frame;
