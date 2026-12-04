@@ -73,8 +73,9 @@ NSString *captureSnapshotJSON() {
     for (const Window& w : onScreenWindowsFrontToBack(kMaxOnScreenWindows)) {
         if (windows.count >= kMaxSnapshotWindows) break;
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
-        CGRect frame;
-        if (!getWindowFrame(w, frame)) continue;
+        WindowInfo info;
+        if (!getWindowInfo(w, info)) continue;
+        CGRect frame = info.frame;
         bool covered = fullyCovered(frame, inFront, screens);
         inFront.push_back(frame);
         if (!app.bundleIdentifier || covered) continue;
@@ -82,7 +83,7 @@ NSString *captureSnapshotJSON() {
         [windows addObject:@{
             @"app": app.bundleIdentifier,
             @"appName": app.localizedName ?: app.bundleIdentifier,
-            @"title": nsString(windowTitle(w)),
+            @"title": nsString(info.title),
             @"frame": rectJSON(frame),
             @"display": nsString(display.uuid),
             @"displayFrame": rectJSON(display.visibleFrame),

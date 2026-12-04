@@ -32,12 +32,23 @@ static bool copyBool(AXUIElementRef el, CFStringRef attr) {
     return result;
 }
 
-static bool copyAXValue(AXUIElementRef el, CFStringRef attr, AXValueType type, void *out) {
-    CFTypeRef value = nullptr;
-    if (AXUIElementCopyAttributeValue(el, attr, &value) != kAXErrorSuccess || !value) return false;
-    bool ok = CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetValue((AXValueRef)value, type, out);
-    CFRelease(value);
-    return ok;
+// Several attributes in one round trip to the app (each call is one, ~60 µs).
+// A value the app doesn't have comes back as an error value, not a string or
+// number, so callers check types.
+static NSArray *copyAttributes(AXUIElementRef el, NSArray<NSString *> *names) {
+    CFArrayRef values = nullptr;
+    if (AXUIElementCopyMultipleAttributeValues(el, (__bridge CFArrayRef)names, 0, &values) != kAXErrorSuccess) return nil;
+    NSArray *result = (__bridge_transfer NSArray *)values;
+    return result.count == names.count ? result : nil;
+}
+
+static bool axValue(id value, AXValueType type, void *out) {
+    return value && CFGetTypeID((__bridge CFTypeRef)value) == AXValueGetTypeID() &&
+           AXValueGetValue((__bridge AXValueRef)value, type, out);
+}
+
+static NSString *axString(id value) {
+    return [value isKindOfClass:[NSString class]] ? value : nil;
 }
 
 static bool setAXValue(AXUIElementRef el, CFStringRef attr, AXValueType type, const void *in) {
@@ -61,13 +72,10 @@ Window windowFromElement(AXUIElementRef element) {
     Window w;
     if (!element) return w;
 
-    NSString *role = nil;
-    if (!copyString(element, kAXRoleAttribute, &role) || ![role isEqualToString:(__bridge NSString *)kAXWindowRole]) {
-        return w;
-    }
+    NSArray *values = copyAttributes(element, @[(__bridge NSString *)kAXRoleAttribute, (__bridge NSString *)kAXSubroleAttribute]);
+    if (![axString(values[0]) isEqualToString:(__bridge NSString *)kAXWindowRole]) return w;
     // Skip popovers, palettes, sheets, menu bar panels etc.
-    NSString *subrole = nil;
-    copyString(element, kAXSubroleAttribute, &subrole);
+    NSString *subrole = axString(values[1]);
     if (subrole && ![subrole isEqualToString:(__bridge NSString *)kAXStandardWindowSubrole] &&
         ![subrole isEqualToString:(__bridge NSString *)kAXDialogSubrole]) {
         return w;
@@ -166,13 +174,25 @@ DisplayInfo displayForWindowFrame(CGRect axFrame) {
 // ===============================
 // Geometry
 // ===============================
-bool getWindowFrame(const Window& w, CGRect& out) {
+bool getWindowInfo(const Window& w, WindowInfo& out) {
     if (!w) return false;
+    NSArray *values = copyAttributes(w.element.get(), @[(__bridge NSString *)kAXPositionAttribute,
+        (__bridge NSString *)kAXSizeAttribute, (__bridge NSString *)kAXMinimizedAttribute, (__bridge NSString *)kAXTitleAttribute]);
     CGPoint pos;
     CGSize size;
-    if (!copyAXValue(w.element.get(), kAXPositionAttribute, (AXValueType)kAXValueCGPointType, &pos)) return false;
-    if (!copyAXValue(w.element.get(), kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size)) return false;
-    out = CGRectMake(pos.x, pos.y, size.width, size.height);
+    if (!axValue(values[0], (AXValueType)kAXValueCGPointType, &pos) || !axValue(values[1], (AXValueType)kAXValueCGSizeType, &size)) {
+        return false;
+    }
+    out.frame = CGRectMake(pos.x, pos.y, size.width, size.height);
+    out.minimized = [values[2] isEqual:@YES];
+    out.title = axString(values[3]).UTF8String ?: "";
+    return true;
+}
+
+bool getWindowFrame(const Window& w, CGRect& out) {
+    WindowInfo info;
+    if (!getWindowInfo(w, info)) return false;
+    out = info.frame;
     return true;
 }
 
@@ -342,12 +362,9 @@ bool unhideApp(pid_t pid) {
 }
 
 bool getWindowState(const Window& w, WindowState& out) {
-    CGRect frame;
-    if (!getWindowFrame(w, frame)) return false;  // never invent a frame
-    out.window = w;
-    out.frame = frame;
-    out.appHidden = isAppHidden(w.pid);
-    out.minimized = isWindowMinimized(w);
+    WindowInfo info;
+    if (!getWindowInfo(w, info)) return false;  // never invent a frame
+    out = {w, info.frame, isAppHidden(w.pid), info.minimized};
     return true;
 }
 

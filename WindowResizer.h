@@ -62,6 +62,13 @@ Window focusedWindowOfApp(pid_t pid);
 Window windowFromElement(AXUIElementRef element);
 
 bool isWindowAlive(const Window& w);
+// Frame, minimized and title, read in one round trip to the app.
+struct WindowInfo {
+    CGRect frame;
+    bool minimized;
+    std::string title;
+};
+bool getWindowInfo(const Window& w, WindowInfo& out);
 bool getWindowFrame(const Window& w, CGRect& out);
 bool setWindowFrame(const Window& w, CGRect frame);
 void raiseWindow(const Window& w);

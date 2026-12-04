@@ -139,10 +139,11 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
         CarouselWindow cw;
         cw.window = w;
         cw.number = windowNumber(w);
-        cw.title = [NSString stringWithUTF8String:windowTitle(w).c_str()] ?: @"";
-        CGRect frame;
-        cw.size = getWindowFrame(w, frame) ? frame.size : CGSizeZero;
-        cw.minimized = isWindowMinimized(w);
+        WindowInfo info{CGRectZero, false, ""};
+        getWindowInfo(w, info);
+        cw.title = [NSString stringWithUTF8String:info.title.c_str()] ?: @"";
+        cw.size = info.frame.size;
+        cw.minimized = info.minimized;
         app->windows.push_back(cw);
     }
 }
