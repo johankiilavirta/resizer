@@ -16,14 +16,6 @@ static os_log_t libLog() {
 // ===============================
 // Small AX helpers
 // ===============================
-static bool copyString(AXUIElementRef el, CFStringRef attr, NSString **out) {
-    CFTypeRef value = nullptr;
-    if (AXUIElementCopyAttributeValue(el, attr, &value) != kAXErrorSuccess || !value) return false;
-    if (CFGetTypeID(value) != CFStringGetTypeID()) { CFRelease(value); return false; }
-    *out = (__bridge_transfer NSString *)value;
-    return true;
-}
-
 static bool copyBool(AXUIElementRef el, CFStringRef attr) {
     CFTypeRef value = nullptr;
     if (AXUIElementCopyAttributeValue(el, attr, &value) != kAXErrorSuccess || !value) return false;
@@ -57,12 +49,6 @@ static bool setAXValue(AXUIElementRef el, CFStringRef attr, AXValueType type, co
     AXError err = AXUIElementSetAttributeValue(el, attr, value);
     CFRelease(value);
     return err == kAXErrorSuccess;
-}
-
-void setAccessibilityTimeout(float seconds) {
-    AXUIElementRef systemWide = AXUIElementCreateSystemWide();
-    AXUIElementSetMessagingTimeout(systemWide, seconds);  // applies to all elements
-    CFRelease(systemWide);
 }
 
 NSRunningApplication *runningApp(pid_t pid) {
@@ -114,8 +100,10 @@ Window focusedWindowOfApp(pid_t pid) {
 bool isWindowAlive(const Window& w) {
     if (!w) return false;
     // Any attribute read fails with kAXErrorInvalidUIElement once the window is gone.
-    NSString *role = nil;
-    return copyString(w.element.get(), kAXRoleAttribute, &role);
+    CFTypeRef role = nullptr;
+    if (AXUIElementCopyAttributeValue(w.element.get(), kAXRoleAttribute, &role) != kAXErrorSuccess || !role) return false;
+    CFRelease(role);
+    return true;
 }
 
 // ===============================
@@ -432,12 +420,6 @@ Window frontmostWindow() {
     NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
     if (!front || front.processIdentifier == getpid()) return Window();  // our settings panel
     return focusedWindowOfApp(front.processIdentifier);
-}
-
-std::string windowTitle(const Window& w) {
-    NSString *title = nil;
-    if (!w || !copyString(w.element.get(), kAXTitleAttribute, &title)) return "";
-    return title.UTF8String ?: "";
 }
 
 CGWindowID windowNumber(const Window& w) {

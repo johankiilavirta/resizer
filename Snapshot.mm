@@ -176,7 +176,8 @@ std::vector<WindowState> snapshotTargets(const Snapshot& snapshot) {
     const auto *in = running.data();
     dispatch_apply(running.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
         @autoreleasepool {
-            for (const Window& w : windowsOfApp(in[i].second)) out[i].push_back({w, windowTitle(w)});
+            WindowInfo info;
+            for (const Window& w : windowsOfApp(in[i].second)) out[i].push_back({w, getWindowInfo(w, info) ? info.title : ""});
         }
     });
     std::map<std::string, std::vector<Candidate>> byApp;

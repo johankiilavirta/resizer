@@ -107,7 +107,8 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     return _panel != nil && _panel.isVisible;
 }
 
-- (void)refresh {
+// Returns how many windows there are.
+- (size_t)refresh {
     _apps.clear();
     _selectedApp = 0;
     _current = frontmostWindow();
@@ -146,18 +147,12 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
         cw.minimized = info.minimized;
         app->windows.push_back(cw);
     }
-}
-
-- (NSInteger)windowCount {
-    NSInteger count = 0;
-    for (const auto& a : _apps) count += (NSInteger)a.windows.size();
-    return count;
+    return windows.size();
 }
 
 - (void)show {
     if (self.isVisible) return;
-    [self refresh];
-    NSInteger count = [self windowCount];
+    size_t count = [self refresh];
     if (count == 0 || (count == 1 && _current)) return;  // nothing to switch to
     ++_generation;
     [self prunePreviews];

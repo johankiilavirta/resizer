@@ -63,9 +63,6 @@ enum class Placement { Left, Right, Top, Bottom, Full };
 NSRunningApplication *runningApp(pid_t pid);
 #endif
 
-// Bound how long any accessibility call may block on an unresponsive app.
-void setAccessibilityTimeout(float seconds);
-
 // Focused standard window of an app; empty Window if it has none.
 Window focusedWindowOfApp(pid_t pid);
 // Wrap an element if it is a standard window; empty Window otherwise.
@@ -118,8 +115,6 @@ DisplayInfo displayForWindowFrame(CGRect axFrame);
 // ---- Window picker support ----
 // Focused window of the frontmost app (empty if it's one of our own apps).
 Window frontmostWindow();
-// Window title via Accessibility (no Screen Recording permission needed).
-std::string windowTitle(const Window& w);
 bool isWindowMinimized(const Window& w);
 // CGWindowID of the window (0 if unknown), to match it with screen captures.
 CGWindowID windowNumber(const Window& w);

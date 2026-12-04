@@ -43,19 +43,6 @@ struct Keybinding {
     bool enabled = true;  // "enabled": false in the config turns the shortcut off
 };
 
-static const std::vector<std::pair<std::string, Action>> kActionNames = {
-    {"resizeLeft", Action::ResizeLeft},
-    {"resizeRight", Action::ResizeRight},
-    {"splitSideBySide", Action::SplitSideBySide},
-    {"splitStacked", Action::SplitStacked},
-    {"hide", Action::Hide},
-    {"unhide", Action::Unhide},
-    {"fullscreen", Action::Fullscreen},
-    {"undo", Action::Undo},
-    {"redo", Action::Redo},
-    {"restoreSnapshot", Action::RestoreSnapshot},
-};
-
 static const CGEventFlags kModifierMask =
     kCGEventFlagMaskControl | kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
 // Which Shift key is down: device-dependent bits in the same flags
@@ -71,6 +58,22 @@ static bool modifiersMatch(CGEventFlags held, CGEventFlags wanted) {
     CGEventFlags side = wanted & kShiftSides;
     return !side || (held & kShiftSides) == side;
 }
+
+// Each action: its name in config.json and its default shortcut.
+static const CGEventFlags kCtrlCmd = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
+static const struct { const char *name; Action action; Keybinding key; } kActions[] = {
+    {"resizeLeft", Action::ResizeLeft, {123, kCtrlCmd}},          // Left arrow
+    {"resizeRight", Action::ResizeRight, {124, kCtrlCmd}},        // Right arrow
+    {"splitSideBySide", Action::SplitSideBySide, {44, kCtrlCmd}}, // /
+    {"splitStacked", Action::SplitStacked, {27, kCtrlCmd}},       // -
+    {"hide", Action::Hide, {125, kCtrlCmd}},                      // Down arrow
+    {"unhide", Action::Unhide, {126, kCtrlCmd}},                  // Up arrow
+    {"fullscreen", Action::Fullscreen, {36, kCtrlCmd}},           // Return
+    {"undo", Action::Undo, {43, kCtrlCmd}},                       // , (the < key, no Shift)
+    {"redo", Action::Redo, {47, kCtrlCmd}},                       // . (the > key)
+    {"restoreSnapshot", Action::RestoreSnapshot,
+     {-1, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kLeftShift}},
+};
 
 static std::map<Action, Keybinding> g_keybindings;
 
@@ -110,23 +113,6 @@ static CGEventFlags parseModifierList(NSArray *mods) {
     return flags;
 }
 
-static std::map<Action, Keybinding> defaultKeybindings() {
-    const CGEventFlags mods = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
-    return {
-        {Action::ResizeLeft, {123, mods}},   // Left arrow
-        {Action::ResizeRight, {124, mods}},  // Right arrow
-        {Action::SplitSideBySide, {44, mods}},  // the / key
-        {Action::SplitStacked, {27, mods}},     // the - key
-        {Action::Hide, {125, mods}},            // Down arrow
-        {Action::Unhide, {126, mods}},          // Up arrow
-        {Action::Fullscreen, {36, mods}},    // Return
-        // The , and . keys (labelled < and >), without Shift.
-        {Action::Undo, {43, mods}},
-        {Action::Redo, {47, mods}},
-        {Action::RestoreSnapshot, {-1, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kLeftShift}},
-    };
-}
-
 static NSString *configDirectory() {
     return [NSHomeDirectory() stringByAppendingPathComponent:@".config/windowresizer"];
 }
@@ -138,7 +124,8 @@ static NSString *configPath() {
 static void registerHotKeys();
 
 static void loadKeybindings() {
-    std::map<Action, Keybinding> bindings = defaultKeybindings();
+    std::map<Action, Keybinding> bindings;
+    for (const auto& a : kActions) bindings[a.action] = a.key;
     bool pickerEnabled = true;
     CGEventFlags pickerModifiers = kDefaultPickerModifiers;
     Snapshot snapshot;
@@ -156,14 +143,14 @@ static void loadKeybindings() {
             snapshot = parseSnapshot(((NSDictionary *)snapshots.firstObject)[@"windows"]);
         }
         NSDictionary *keys = root[@"keybindings"];
-        for (const auto& entry : kActionNames) {
-            NSDictionary *b = [keys isKindOfClass:[NSDictionary class]] ? keys[@(entry.first.c_str())] : nil;
+        for (const auto& a : kActions) {
+            NSDictionary *b = [keys isKindOfClass:[NSDictionary class]] ? keys[@(a.name)] : nil;
             if (![b isKindOfClass:[NSDictionary class]]) continue;
             NSNumber *keycode = b[@"keycode"], *enabled = b[@"enabled"];
             NSArray *mods = b[@"modifiers"];
             if (![keycode isKindOfClass:[NSNumber class]] || ![mods isKindOfClass:[NSArray class]]) continue;
             bool on = ![enabled isKindOfClass:[NSNumber class]] || enabled.boolValue;
-            bindings[entry.second] = {keycode.intValue, parseModifierList(mods), on};
+            bindings[a.action] = {keycode.intValue, parseModifierList(mods), on};
         }
     } else if (data) {
         LOG("Config: can't read config.json, using defaults");
@@ -484,15 +471,10 @@ static void restoreSnapshot() {
         (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1000000);
 }
 
-static const char *actionName(Action action) {
-    for (const auto& entry : kActionNames) {
-        if (entry.second == action) return entry.first.c_str();
-    }
-    return "none";
-}
-
 static void runAction(Action action) {
-    LOG("Hotkey: %{public}s", actionName(action));
+    for (const auto& a : kActions) {
+        if (a.action == action) LOG("Hotkey: %{public}s", a.name);
+    }
 
     switch (action) {
         case Action::ResizeLeft: place(Placement::Left); break;
@@ -780,7 +762,9 @@ void WindowResizerServiceStart(void) {
     if (started) return;
     started = true;
 
-    setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
+    AXUIElementRef systemWide = AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(systemWide, 1.0);  // an unresponsive app can't stall us for long
+    CFRelease(systemWide);
     g_carousel = [[WindowCarousel alloc] init];
     g_carousel.onPick = ^(const Window& w) { pickWindow(w); };
     g_carousel.onVisibilityChange = ^(BOOL visible) { pickerVisibilityChanged(visible); };
