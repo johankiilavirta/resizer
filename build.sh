@@ -54,17 +54,17 @@ build_arch() {
     local objects=()
     for src in "${OBJC_SOURCES[@]}"; do
         local obj="$obj_dir/${src%.mm}.o"
-        clang++ -std=c++17 -fobjc-arc -O2 -Wall \
+        clang++ -std=c++17 -fobjc-arc -Os -Wall \
             -arch "$arch" -mmacosx-version-min="$MIN_MACOS" -isysroot "$SDK" \
             -c "$src" -o "$obj"
         objects+=("$obj")
     done
 
-    swiftc -O -target "$arch-apple-macos$MIN_MACOS" -sdk "$SDK" \
+    swiftc -Osize -target "$arch-apple-macos$MIN_MACOS" -sdk "$SDK" \
         -import-objc-header WindowResizerService.h \
         -module-cache-path "$obj_dir/module-cache" \
         "${SWIFT_SOURCES[@]}" "${objects[@]}" \
-        -lc++ "${FRAMEWORKS[@]}" \
+        -lc++ "${FRAMEWORKS[@]}" -Xlinker -dead_strip \
         -o "$out"
 }
 
@@ -83,6 +83,7 @@ for arch in "${ARCHS[@]}"; do
     slices+=("$BUILD_DIR/$arch/WindowResizer")
 done
 lipo -create "${slices[@]}" -output "$APP_DIR/Contents/MacOS/WindowResizer"
+strip -x "$APP_DIR/Contents/MacOS/WindowResizer"  # local symbols: nearly half the file
 echo "  ✓ Universal binary: $(lipo -archs "$APP_DIR/Contents/MacOS/WindowResizer")"
 cp Info.plist "$APP_DIR/Contents/Info.plist"
 
