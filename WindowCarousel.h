@@ -12,6 +12,8 @@
 @property (nonatomic, readonly, getter=isVisible) BOOL visible;
 // Called with the chosen window (Return, or a click on a card).
 @property (nonatomic, copy) void (^onPick)(const Window& window);
+// Called when the panel opens (YES) and closes (NO).
+@property (nonatomic, copy) void (^onVisibilityChange)(BOOL visible);
 
 - (void)show;
 - (void)hide;

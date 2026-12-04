@@ -164,6 +164,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     [self buildPanel];
     [self layoutAnimated:NO];
     [_panel orderFrontRegardless];
+    if (self.onVisibilityChange) self.onVisibilityChange(YES);
     [self capturePreviews];
 }
 
@@ -243,6 +244,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     if (!_panel) return;
     [_panel orderOut:nil];
     _panel = nil;
+    if (self.onVisibilityChange) self.onVisibilityChange(NO);
     for (auto& a : _apps) a.view = nil;
     // Keep the previews a few seconds for a quick reopen, then let them go.
     NSUInteger hide = ++_hides;

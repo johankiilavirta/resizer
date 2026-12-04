@@ -2,13 +2,14 @@
 // window actions, window picker. Started by the app (WindowResizerApp.swift)
 // through WindowResizerService.h.
 //
-// Threading: everything (event tap, focus notifications, config reloads, window
-// actions, the settings panel) runs on the main thread, so the shared state
-// below needs no locking.
-// The event tap callback only decides whether a key is a hotkey and queues the
-// action, so it always returns quickly.
+// Input: shortcuts are system hotkeys (RegisterEventHotKey), so typing never
+// reaches this process; modifier chords are watched with a passive monitor; an
+// event tap (which every key would pass through) exists only while the picker
+// is open.
+// Threading: everything runs on the main thread, so the shared state below
+// needs no locking.
 #import <Cocoa/Cocoa.h>
-#import <CoreServices/CoreServices.h>
+#import <Carbon/Carbon.h>
 #include <algorithm>
 #include <deque>
 #include <vector>
@@ -134,6 +135,8 @@ static NSString *configPath() {
     return [configDirectory() stringByAppendingPathComponent:@"config.json"];
 }
 
+static void registerHotKeys();
+
 static void loadKeybindings() {
     std::map<Action, Keybinding> bindings = defaultKeybindings();
     bool pickerEnabled = true;
@@ -172,15 +175,7 @@ static void loadKeybindings() {
     g_snapshot = snapshot;
     requestScreenCaptureIfNeeded();
     LOG("Config loaded: picker %{public}s, snapshot of %zu windows", g_pickerEnabled ? "on" : "off", g_snapshot.size());
-}
-
-static Action matchAction(int keycode, CGEventFlags flags) {
-    for (const auto& entry : g_keybindings) {
-        if (entry.second.enabled && entry.second.keycode == keycode && modifiersMatch(flags, entry.second.modifiers)) {
-            return entry.first;
-        }
-    }
-    return Action::None;
+    registerHotKeys();
 }
 
 // Watch the config *directory* with FSEvents so in-place writes, atomic
@@ -546,15 +541,6 @@ static void pickWindow(const Window& w) {
     bringToFront(w);
 }
 
-static int digitForKeycode(int keycode) {
-    switch (keycode) {
-        case 18: return 1; case 19: return 2; case 20: return 3;
-        case 21: return 4; case 23: return 5; case 22: return 6;
-        case 26: return 7; case 28: return 8; case 25: return 9;
-        default: return 0;
-    }
-}
-
 static bool pickerModifiersHeld(CGEventFlags flags) {
     return g_pickerEnabled && g_pickerModifiers && modifiersMatch(flags, g_pickerModifiers);
 }
@@ -570,8 +556,67 @@ static Window recentWindow(int number) {
     return Window();
 }
 
-// Carousel keys: arrows move, Tab/Shift+Tab also move between apps, Return
-// switches, Esc closes. Returns false for keys the carousel doesn't use.
+// ===============================
+// Hotkeys
+// ===============================
+// Registered with the system: it matches the keys and only tells us about a
+// hit, so ordinary typing never reaches this process. Unregistered while the
+// settings panel records a shortcut, so the keys reach the panel.
+static bool g_paused = false;
+static std::vector<EventHotKeyRef> g_hotKeys;
+static const int kDigitKeycodes[9] = {18, 19, 20, 21, 23, 22, 26, 28, 25};  // 1-9
+static const UInt32 kDigitHotKey = 100;  // IDs above this are picker chord + digit; below, an Action
+
+static OSStatus hotKeyPressed(EventHandlerCallRef, EventRef event, void *) {
+    EventHotKeyID id;
+    GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof id, nullptr, &id);
+    [g_carousel hide];
+    if (id.id <= kDigitHotKey) {
+        runAction((Action)id.id);
+    } else if (Window target = recentWindow((int)(id.id - kDigitHotKey))) {
+        pickWindow(target);
+    } else {
+        NSBeep();  // no window with that number
+    }
+    return noErr;
+}
+
+static void registerHotKeys() {
+    static bool handlerInstalled = false;
+    if (!handlerInstalled) {
+        EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
+        InstallApplicationEventHandler(hotKeyPressed, 1, &spec, nullptr, nullptr);
+        handlerInstalled = true;
+    }
+    for (EventHotKeyRef ref : g_hotKeys) UnregisterEventHotKey(ref);
+    g_hotKeys.clear();
+    if (g_paused) return;
+
+    auto add = [](int keycode, CGEventFlags flags, UInt32 id) {
+        UInt32 mods = (flags & kCGEventFlagMaskControl ? controlKey : 0) | (flags & kCGEventFlagMaskAlternate ? optionKey : 0) |
+                      (flags & kCGEventFlagMaskCommand ? cmdKey : 0) | (flags & kCGEventFlagMaskShift ? shiftKey : 0);
+        EventHotKeyRef ref = nullptr;
+        if (RegisterEventHotKey(keycode, mods, {'WRsz', id}, GetApplicationEventTarget(), 0, &ref) == noErr) {
+            g_hotKeys.push_back(ref);
+        } else {
+            LOG("Hotkey: keycode %d with modifiers 0x%llx is taken by another app", keycode, (unsigned long long)flags);
+        }
+    };
+    for (const auto& [action, kb] : g_keybindings) {
+        if (kb.enabled && kb.keycode >= 0) add(kb.keycode, kb.modifiers, (UInt32)action);
+    }
+    if (g_pickerEnabled) {
+        for (UInt32 d = 1; d <= 9; d++) add(kDigitKeycodes[d - 1], g_pickerModifiers, kDigitHotKey + d);
+    }
+}
+
+// ===============================
+// Picker keys: an event tap only while it's open
+// ===============================
+static CFMachPortRef g_pickerTap = nullptr;
+
+// Arrows move, Tab/Shift+Tab also move between apps, Return switches, Esc
+// closes. Returns false for keys the carousel doesn't use.
 static bool carouselKey(int keycode, CGEventFlags flags, bool autorepeat) {
     switch (keycode) {
         case 123: [g_carousel moveApp:-1]; return true;      // Left
@@ -587,30 +632,78 @@ static bool carouselKey(int keycode, CGEventFlags flags, bool autorepeat) {
     }
 }
 
-// The picker opens as soon as the chord is pressed and stays open after it's
+static CGEventRef pickerTapCallback(CGEventTapProxy, CGEventType type, CGEventRef event, void *) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (g_pickerTap) CGEventTapEnable(g_pickerTap, true);
+        return event;
+    }
+    if (!g_carousel.visible) return event;
+    if (type == kCGEventKeyDown) {
+        CGEventFlags flags = CGEventGetFlags(event);
+        bool autorepeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
+        if (carouselKey((int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode), flags, autorepeat)) return nullptr;
+        [g_carousel hide];  // any other key closes it and goes through as normal
+    } else if (![g_carousel containsGlobalPoint:CGEventGetLocation(event)]) {
+        [g_carousel hide];  // a click outside closes it
+    }
+    return event;
+}
+
+static void pickerVisibilityChanged(BOOL visible) {
+    if (visible && !g_pickerTap) {
+        g_pickerTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                                       CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventLeftMouseDown) |
+                                           CGEventMaskBit(kCGEventRightMouseDown),
+                                       pickerTapCallback, nullptr);
+        if (!g_pickerTap) return;
+        CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_pickerTap, 0);
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        CFRelease(source);
+    } else if (!visible && g_pickerTap) {
+        // Possibly from inside the tap's own callback: let that return first.
+        CFMachPortRef tap = g_pickerTap;
+        g_pickerTap = nullptr;
+        CGEventTapEnable(tap, false);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CFMachPortInvalidate(tap);
+            CFRelease(tap);
+        });
+    }
+}
+
+// ===============================
+// Modifier chords
+// ===============================
+// The picker opens as soon as its chord is pressed and stays open after it's
 // released. Once everything has been let go, pressing your shortcut modifiers
 // (e.g. Ctrl+Opt) again closes it; so does Esc or clicking outside it.
-// Modifier chord shortcuts run when everything is let go, and only if no key
-// or click came in between (so Ctrl+Opt+Shift+K in another app doesn't count).
-static CGEventFlags g_chordHeld = 0;   // every modifier held since they were last all up
-static bool g_chordInterrupted = false;
+// Chord shortcuts (the snapshot) run when everything is let go, and only if no
+// key or click came in between (so Ctrl+Opt+Shift+K in another app doesn't
+// count). The system remembers when the last key or click was, so we don't
+// need to watch them.
+static CGEventFlags g_chordHeld = 0;  // every modifier held since they were last all up
+static double g_chordStart = 0;       // when the first of them went down (event time, seconds of uptime)
 
-static void chordModifiersChanged(CGEventFlags flags) {
+static bool happenedSince(CGEventType type, double time) {
+    return NSProcessInfo.processInfo.systemUptime -
+               CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, type) > time;
+}
+
+static void chordModifiersChanged(CGEventFlags flags, double time) {
     if (flags & kModifierMask) {
+        if (!g_chordHeld) g_chordStart = time;
         g_chordHeld |= flags & (kModifierMask | kShiftSides);
         return;
     }
     CGEventFlags chord = g_chordHeld;
-    bool interrupted = g_chordInterrupted;
     g_chordHeld = 0;
-    g_chordInterrupted = false;
     if (!chord) return;
+    bool interrupted = happenedSince(kCGEventKeyDown, g_chordStart) || happenedSince(kCGEventLeftMouseDown, g_chordStart) ||
+                       happenedSince(kCGEventRightMouseDown, g_chordStart);
     if (!interrupted) {
-        for (const auto& entry : g_keybindings) {
-            const Keybinding& kb = entry.second;
+        for (const auto& [action, kb] : g_keybindings) {
             if (kb.enabled && kb.keycode < 0 && modifiersMatch(chord, kb.modifiers)) {
-                Action action = entry.first;
-                dispatch_async(dispatch_get_main_queue(), ^{ runAction(action); });
+                runAction(action);
                 return;
             }
         }
@@ -621,9 +714,10 @@ static void chordModifiersChanged(CGEventFlags flags) {
     }
 }
 
-static void modifiersChanged(CGEventFlags flags) {
-    CGEventFlags mods = flags & kModifierMask;
-    chordModifiersChanged(flags);
+static void modifiersChanged(NSEvent *event) {
+    if (g_paused) return;
+    CGEventFlags flags = (CGEventFlags)event.modifierFlags, mods = flags & kModifierMask;
+    chordModifiersChanged(flags, event.timestamp);
 
     if (!g_carousel.visible) {
         if (pickerModifiersHeld(flags)) {
@@ -644,76 +738,6 @@ static void modifiersChanged(CGEventFlags flags) {
 }
 
 // ===============================
-// Keyboard event tap
-// ===============================
-static CFMachPortRef g_eventTap = nullptr;
-static bool g_paused = false;  // hotkeys pass through while the settings panel records one
-
-static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef event, void *) {
-    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        LOG("Event tap was disabled, re-enabling");
-        if (g_eventTap) CGEventTapEnable(g_eventTap, true);
-        return event;
-    }
-    if (g_paused) return event;
-
-    if (type == kCGEventFlagsChanged) {
-        modifiersChanged(CGEventGetFlags(event));
-        return event;
-    }
-    if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) {
-        g_chordInterrupted = true;
-        // Clicking anywhere outside the picker closes it.
-        CGPoint location = CGEventGetLocation(event);
-        if (![g_carousel containsGlobalPoint:location]) [g_carousel hide];
-        return event;
-    }
-    if (type != kCGEventKeyDown) return event;
-    g_chordInterrupted = true;
-
-    int keycode = (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    CGEventFlags flags = CGEventGetFlags(event);
-    bool autorepeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
-
-    // While the carousel is open its keys win, even over a hotkey that uses
-    // the same arrow (you may still be holding the modifiers).
-    if (g_carousel.visible && carouselKey(keycode, flags, autorepeat)) return nullptr;
-
-    Action action = matchAction(keycode, flags);
-    if (action != Action::None) {
-        [g_carousel hide];
-        // Holding the keys down shouldn't repeat the action.
-        if (!autorepeat) {
-            dispatch_async(dispatch_get_main_queue(), ^{ runAction(action); });
-        }
-        return nullptr;  // swallow the hotkey so the frontmost app doesn't also get it
-    }
-
-    // Window picker chord + 1-9: straight to the Nth most recent other window.
-    int digit = digitForKeycode(keycode);
-    if (digit && pickerModifiersHeld(flags)) {
-        if (!autorepeat) {
-            Window target = recentWindow(digit);
-            if (target) {
-                [g_carousel hide];
-                dispatch_async(dispatch_get_main_queue(), ^{ pickWindow(target); });
-            } else {
-                NSBeep();  // no window with that number
-            }
-        }
-        return nullptr;
-    }
-
-    if (g_carousel.visible) {
-        // Esc closes it. Any other key (e.g. another app's Ctrl+Opt+Cmd
-        // shortcut, or just typing) closes it and goes through as normal.
-        [g_carousel hide];
-        if (keycode == 53) return nullptr;
-    }
-    return event;
-}
-
-// ===============================
 // Service
 // ===============================
 static void followApp(pid_t pid) {
@@ -722,7 +746,8 @@ static void followApp(pid_t pid) {
 }
 
 // Prompts once, then retries every 2 seconds until Accessibility is granted
-// and the event tap can be created. The settings panel works meanwhile.
+// (needed to watch modifier keys and move windows). The settings panel works
+// meanwhile.
 static void startWhenTrusted() {
     static bool prompted = false;
     if (!AXIsProcessTrusted()) {
@@ -731,21 +756,18 @@ static void startWhenTrusted() {
             LOG("Waiting for Accessibility permission (System Settings > Privacy & Security > Accessibility)");
             AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
         }
-    } else {
-        g_eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-                                      CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventFlagsChanged) |
-                                          CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown),
-                                      eventCallback, nullptr);
-    }
-    if (!g_eventTap) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ startWhenTrusted(); });
         return;
     }
 
-    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_eventTap, 0);
-    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
-    CFRelease(source);
-    CGEventTapEnable(g_eventTap, true);
+    // Passive: we get a copy of each modifier change, after the fact, and never
+    // hold up the event. Local too, for when the settings panel is in front.
+    [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+                                           handler:^(NSEvent *e) { modifiersChanged(e); }];
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^NSEvent *(NSEvent *e) {
+        modifiersChanged(e);
+        return e;
+    }];
 
     if (NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication]) {
         followApp(front.processIdentifier);
@@ -761,6 +783,7 @@ void WindowResizerServiceStart(void) {
     setAccessibilityTimeout(1.0);  // an unresponsive app can't stall us for long
     g_carousel = [[WindowCarousel alloc] init];
     g_carousel.onPick = ^(const Window& w) { pickWindow(w); };
+    g_carousel.onVisibilityChange = ^(BOOL visible) { pickerVisibilityChanged(visible); };
     loadKeybindings();
     startConfigWatcher();
     [[NSWorkspace sharedWorkspace].notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
@@ -774,9 +797,10 @@ void WindowResizerServiceStart(void) {
 }
 
 void WindowResizerServiceSetPaused(bool paused) {
+    if (paused == g_paused) return;
     g_paused = paused;
-    g_chordHeld = 0;  // the event tap doesn't see what happens meanwhile
-    g_chordInterrupted = false;
+    g_chordHeld = 0;
+    registerHotKeys();
 }
 
 char *WindowResizerServiceCaptureSnapshot(void) {

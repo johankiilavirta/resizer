@@ -96,7 +96,10 @@ Ctrl+Opt+Left Shift : Put the snapshot back. Runs when you let go of the keys,
   Undo (Ctrl+Cmd+,) puts everything back as it was before.
 
 Windows are placed on the display they're currently on.
-Shortcuts are consumed, so the frontmost app doesn't also receive them.
+Shortcuts are system hotkeys: macOS matches them and only tells WindowResizer
+about a hit, so ordinary typing never reaches it, and the frontmost app doesn't
+also receive a shortcut. If another app already registered the same keys, the
+log says so ("taken by another app").
 
 
 CUSTOM KEYBINDINGS
