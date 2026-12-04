@@ -52,6 +52,12 @@ struct WindowState {
     bool minimized;
 };
 
+// f(0) ... f(n - 1), one per thread. Accessibility calls to different apps
+// don't wait for each other, so per-app work takes as long as the slowest app.
+template <class F> void inParallel(size_t n, F f) {
+    dispatch_apply(n, DISPATCH_APPLY_AUTO, ^(size_t i) { @autoreleasepool { f(i); } });
+}
+
 enum class Placement { Left, Right, Top, Bottom, Full };
 
 #ifdef __OBJC__

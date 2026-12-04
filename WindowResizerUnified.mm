@@ -99,17 +99,12 @@ static void requestScreenCaptureIfNeeded() {
 }
 
 static CGEventFlags parseModifierList(NSArray *mods) {
+    const CGEventFlags ctrl = kCGEventFlagMaskControl, opt = kCGEventFlagMaskAlternate, cmd = kCGEventFlagMaskCommand,
+                       shift = kCGEventFlagMaskShift;
+    NSDictionary<NSString *, NSNumber *> *names = @{@"control": @(ctrl), @"ctrl": @(ctrl), @"option": @(opt), @"alt": @(opt),
+        @"command": @(cmd), @"cmd": @(cmd), @"shift": @(shift), @"leftshift": @(shift | kLeftShift), @"rightshift": @(shift | kRightShift)};
     CGEventFlags flags = 0;
-    for (id m in mods) {
-        if (![m isKindOfClass:[NSString class]]) continue;
-        NSString *mod = [m lowercaseString];
-        if ([mod isEqualToString:@"control"] || [mod isEqualToString:@"ctrl"]) flags |= kCGEventFlagMaskControl;
-        else if ([mod isEqualToString:@"command"] || [mod isEqualToString:@"cmd"]) flags |= kCGEventFlagMaskCommand;
-        else if ([mod isEqualToString:@"option"] || [mod isEqualToString:@"alt"]) flags |= kCGEventFlagMaskAlternate;
-        else if ([mod isEqualToString:@"shift"]) flags |= kCGEventFlagMaskShift;
-        else if ([mod isEqualToString:@"leftshift"]) flags |= kCGEventFlagMaskShift | kLeftShift;
-        else if ([mod isEqualToString:@"rightshift"]) flags |= kCGEventFlagMaskShift | kRightShift;
-    }
+    for (id m in mods) flags |= [m isKindOfClass:[NSString class]] ? names[[m lowercaseString]].unsignedLongLongValue : 0;
     return flags;
 }
 
@@ -169,28 +164,18 @@ static void loadKeybindings() {
 // replaces (rename over the file) and first-time creation are all picked up.
 static FSEventStreamRef g_configStream = nullptr;
 
-static void configChanged(ConstFSEventStreamRef, void *, size_t count, void *paths,
-                          const FSEventStreamEventFlags[], const FSEventStreamEventId[]) {
-    NSArray *changed = (__bridge NSArray *)paths;
-    for (NSString *path in changed) {
-        if ([path.lastPathComponent isEqualToString:@"config.json"]) {
-            loadKeybindings();
-            return;
-        }
+static void configChanged(ConstFSEventStreamRef, void *, size_t, void *paths, const FSEventStreamEventFlags[],
+                          const FSEventStreamEventId[]) {
+    for (NSString *path in (__bridge NSArray *)paths) {
+        if ([path.lastPathComponent isEqualToString:@"config.json"]) return loadKeybindings();
     }
 }
 
 static void startConfigWatcher() {
-    [[NSFileManager defaultManager] createDirectoryAtPath:configDirectory()
-                              withIntermediateDirectories:YES attributes:nil error:nil];
-    NSArray *paths = @[configDirectory()];
-    g_configStream = FSEventStreamCreate(kCFAllocatorDefault, configChanged, nullptr,
-                                         (__bridge CFArrayRef)paths, kFSEventStreamEventIdSinceNow, 0.2,
-                                         kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes);
-    if (!g_configStream) {
-        LOG("Config: can't watch %{public}@", configDirectory());
-        return;
-    }
+    [NSFileManager.defaultManager createDirectoryAtPath:configDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
+    g_configStream = FSEventStreamCreate(nullptr, configChanged, nullptr, (__bridge CFArrayRef) @[configDirectory()],
+        kFSEventStreamEventIdSinceNow, 0.2, kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes);
+    if (!g_configStream) return LOG("Config: can't watch %{public}@", configDirectory());
     FSEventStreamSetDispatchQueue(g_configStream, dispatch_get_main_queue());
     FSEventStreamStart(g_configStream);
 }
@@ -218,23 +203,19 @@ static std::vector<Window> g_lastSplit;     // {first, second} from the last spl
 static HistoryStep g_lastHide;              // how things were before the last hide, for unhide
 
 static bool isFinder(pid_t pid) {
-    return [runningApp(pid).bundleIdentifier
-        isEqualToString:@"com.apple.finder"];
+    return [runningApp(pid).bundleIdentifier isEqualToString:@"com.apple.finder"];
 }
 
 static void noteFocusedWindow(const Window& w) {
     if (!w || w.pid == getpid()) return;  // not our settings panel
-    for (auto it = g_recentWindows.begin(); it != g_recentWindows.end(); ++it) {
-        if (*it == w) { g_recentWindows.erase(it); break; }
-    }
+    g_recentWindows.erase(std::remove(g_recentWindows.begin(), g_recentWindows.end(), w), g_recentWindows.end());
     g_recentWindows.push_front(w);
     if (g_recentWindows.size() > kMaxRecentWindows) g_recentWindows.pop_back();
 }
 
 static void pruneRecentWindows() {
-    for (auto it = g_recentWindows.begin(); it != g_recentWindows.end();) {
-        it = isWindowAlive(*it) ? it + 1 : g_recentWindows.erase(it);
-    }
+    g_recentWindows.erase(std::remove_if(g_recentWindows.begin(), g_recentWindows.end(),
+                                         [](const Window& w) { return !isWindowAlive(w); }), g_recentWindows.end());
 }
 
 static AXObserverRef g_observer = nullptr;
@@ -258,15 +239,10 @@ static void observeApp(pid_t pid) {
 
     AXObserverRef observer = nullptr;
     if (AXObserverCreate(pid, focusedWindowChanged, &observer) != kAXErrorSuccess) return;
-
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     AXError err = AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification, nullptr);
     CFRelease(app);
-
-    if (err != kAXErrorSuccess) {
-        CFRelease(observer);
-        return;
-    }
+    if (err != kAXErrorSuccess) return CFRelease(observer);
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopDefaultMode);
     g_observer = observer;
 }
@@ -401,13 +377,9 @@ static void hide() {
     // Hide the split pair only if you're in one of its windows and haven't
     // since made that window fill the screen; otherwise just the current app.
     std::vector<Window> targets = {current};
-    bool inPair = false;
-    for (const auto& w : g_lastSplit) inPair = inPair || w == current;
-    if (inPair && !windowFillsScreen(current)) {
+    if (std::find(g_lastSplit.begin(), g_lastSplit.end(), current) != g_lastSplit.end() && !windowFillsScreen(current)) {
         targets.clear();
-        for (const auto& w : g_lastSplit) {
-            if (isWindowAlive(w)) targets.push_back(w);
-        }
+        std::copy_if(g_lastSplit.begin(), g_lastSplit.end(), std::back_inserter(targets), isWindowAlive);
     }
 
     std::vector<Window> toHide;
@@ -456,7 +428,6 @@ static void restoreSnapshot() {
         NSBeep();
         return;
     }
-    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     std::vector<WindowState> targets = snapshotTargets(g_snapshot);
     if (targets.empty()) {
         LOG("Snapshot: none of its windows are open");
@@ -467,8 +438,7 @@ static void restoreSnapshot() {
     for (const auto& t : targets) windows.push_back(t.window);
     pushUndo(windows);
     restoreStep({targets, targets.front().window});
-    LOG("Snapshot: placed %zu of %zu windows in %llu ms", targets.size(), g_snapshot.size(),
-        (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1000000);
+    LOG("Snapshot: placed %zu of %zu windows", targets.size(), g_snapshot.size());
 }
 
 static void runAction(Action action) {
@@ -500,25 +470,18 @@ static bool g_pickerKeysReleased = false;  // all modifiers let go since the pic
 // the windows in front of it (which it moves above). If it's minimized, its
 // app is hidden, or it's on another Space, only `target` and your window.
 static std::vector<Window> windowsAffectedByPick(const Window& target) {
-    std::vector<Window> result;
-    Window current = frontmostWindow();
-    if (current) result.push_back(current);
+    std::vector<Window> result = {frontmostWindow()};
     if (!isAppHidden(target.pid) && !isWindowMinimized(target)) {
-        std::vector<Window> inFront;
-        bool found = false;
-        for (const Window& w : onScreenWindowsFrontToBack(kMaxPickUndoWindows + 1)) {
-            if (w == target) { found = true; break; }
-            inFront.push_back(w);
-        }
-        if (found) result.insert(result.end(), inFront.begin(), inFront.end());
+        std::vector<Window> list = onScreenWindowsFrontToBack(kMaxPickUndoWindows + 1);
+        auto it = std::find(list.begin(), list.end(), target);
+        if (it != list.end()) result.insert(result.end(), list.begin(), it);
     }
     result.push_back(target);
-    return result;
+    return result;  // an empty current window is skipped by captureStep
 }
 
 static void pickWindow(const Window& w) {
-    NSRunningApplication *app = runningApp(w.pid);
-    LOG("Picker: bringing %{public}@ forward", app.localizedName);
+    LOG("Picker: bringing %{public}@ forward", runningApp(w.pid).localizedName);
     pushUndo(windowsAffectedByPick(w));
     bringToFront(w);
 }

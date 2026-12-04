@@ -172,13 +172,9 @@ std::vector<WindowState> snapshotTargets(const Snapshot& snapshot) {
         }
     }
     std::vector<std::vector<Candidate>> found(running.size());
-    std::vector<Candidate> *out = found.data();
-    const auto *in = running.data();
-    dispatch_apply(running.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
-        @autoreleasepool {
-            WindowInfo info;
-            for (const Window& w : windowsOfApp(in[i].second)) out[i].push_back({w, getWindowInfo(w, info) ? info.title : ""});
-        }
+    inParallel(running.size(), [&](size_t i) {
+        WindowInfo info;
+        for (const Window& w : windowsOfApp(running[i].second)) found[i].push_back({w, getWindowInfo(w, info) ? info.title : ""});
     });
     std::map<std::string, std::vector<Candidate>> byApp;
     for (size_t i = 0; i < running.size(); i++) {

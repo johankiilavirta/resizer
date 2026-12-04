@@ -64,7 +64,6 @@ NSRunningApplication *runningApp(pid_t pid) {
 Window windowFromElement(AXUIElementRef element) {
     Window w;
     if (!element) return w;
-
     NSArray *values = copyAttributes(element, @[(__bridge NSString *)kAXRoleAttribute, (__bridge NSString *)kAXSubroleAttribute]);
     if (![axString(values[0]) isEqualToString:(__bridge NSString *)kAXWindowRole]) return w;
     // Skip popovers, palettes, sheets, menu bar panels etc.
@@ -73,10 +72,8 @@ Window windowFromElement(AXUIElementRef element) {
         ![subrole isEqualToString:(__bridge NSString *)kAXDialogSubrole]) {
         return w;
     }
-
     pid_t pid = 0;
     if (AXUIElementGetPid(element, &pid) != kAXErrorSuccess || pid <= 0) return w;
-
     w.element = AXRef::retain(element);
     w.pid = pid;
     return w;
@@ -86,12 +83,10 @@ Window focusedWindowOfApp(pid_t pid) {
     if (pid <= 0) return Window();
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     if (!app) return Window();
-
     CFTypeRef focused = nullptr;
     AXError err = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &focused);
     CFRelease(app);
     if (err != kAXErrorSuccess || !focused) return Window();
-
     Window w = windowFromElement((AXUIElementRef)focused);
     CFRelease(focused);
     return w;
@@ -110,23 +105,15 @@ bool isWindowAlive(const Window& w) {
 // Coordinates
 // ===============================
 // Accessibility uses a top-left origin anchored at the PRIMARY display (screens[0]),
-// Cocoa uses a bottom-left origin anchored at the same display.
-static CGFloat primaryScreenHeight() {
-    NSArray<NSScreen *> *screens = [NSScreen screens];
-    return screens.count ? screens[0].frame.size.height : 0;
-}
-
-static NSRect axToCocoa(CGRect r) {
-    return NSMakeRect(r.origin.x, primaryScreenHeight() - r.origin.y - r.size.height, r.size.width, r.size.height);
-}
-
-static CGRect cocoaToAx(NSRect r) {
-    return CGRectMake(r.origin.x, primaryScreenHeight() - r.origin.y - r.size.height, r.size.width, r.size.height);
+// Cocoa a bottom-left one. Flipping converts either way.
+static CGRect flip(CGRect r) {
+    CGFloat height = [NSScreen screens].firstObject.frame.size.height;
+    return CGRectMake(r.origin.x, height - r.origin.y - r.size.height, r.size.width, r.size.height);
 }
 
 // The screen holding the window's center, else the one it overlaps most.
 static NSScreen *screenForWindowFrame(CGRect axFrame) {
-    NSRect frame = axToCocoa(axFrame);
+    NSRect frame = flip(axFrame);
     NSPoint center = NSMakePoint(NSMidX(frame), NSMidY(frame));
     NSScreen *best = nil;
     CGFloat bestArea = 0;
@@ -153,7 +140,7 @@ static std::string displayUUID(NSScreen *screen) {
 }
 
 static DisplayInfo displayInfo(NSScreen *screen) {
-    return {displayUUID(screen), cocoaToAx(screen.visibleFrame)};
+    return {displayUUID(screen), flip(screen.visibleFrame)};
 }
 
 std::vector<DisplayInfo> displays() {
@@ -235,11 +222,7 @@ bool setWindowFrame(const Window& w, CGRect frame) {
     if (hadEnhanced) AXUIElementSetAttributeValue(app, enhancedAttr, kCFBooleanTrue);
     if (app) CFRelease(app);
 
-    if (!posOK || !sizeOK) {
-        NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
-        os_log(libLog(), "Failed to set frame for a %{public}@ window (position ok: %d, size ok: %d)",
-               a.localizedName, posOK, sizeOK);
-    }
+    if (!posOK || !sizeOK) os_log(libLog(), "Failed to set frame for a window of pid %d (position ok: %d, size ok: %d)", w.pid, posOK, sizeOK);
     return posOK && sizeOK;
 }
 
@@ -249,8 +232,7 @@ void raiseWindow(const Window& w) {
 
 void focusWindow(const Window& w) {
     if (!w) return;
-    AXUIElementRef app = AXUIElementCreateApplication(w.pid);
-    if (app) {
+    if (AXUIElementRef app = AXUIElementCreateApplication(w.pid)) {
         AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
         CFRelease(app);
     }
@@ -264,22 +246,11 @@ static NSRect placementFrame(NSRect visible, Placement p) {
     CGFloat topHeight = std::floor(visible.size.height / 2.0);
     NSRect target = visible;  // origin at the bottom left
     switch (p) {
-        case Placement::Left:
-            target.size.width = leftWidth;
-            break;
-        case Placement::Right:
-            target.origin.x += leftWidth;
-            target.size.width = visible.size.width - leftWidth;
-            break;
-        case Placement::Top:
-            target.origin.y += visible.size.height - topHeight;
-            target.size.height = topHeight;
-            break;
-        case Placement::Bottom:
-            target.size.height = visible.size.height - topHeight;
-            break;
-        case Placement::Full:
-            break;
+        case Placement::Left: target.size.width = leftWidth; break;
+        case Placement::Right: target.origin.x += leftWidth, target.size.width -= leftWidth; break;
+        case Placement::Top: target.origin.y += target.size.height - topHeight, target.size.height = topHeight; break;
+        case Placement::Bottom: target.size.height -= topHeight; break;
+        case Placement::Full: break;
     }
     return target;
 }
@@ -289,7 +260,7 @@ bool placeWindow(const Window& w, Placement p) {
     if (!getWindowFrame(w, current)) return false;
 
     NSRect visible = screenForWindowFrame(current).visibleFrame;  // excludes menu bar and Dock
-    bool ok = setWindowFrame(w, cocoaToAx(placementFrame(visible, p)));
+    bool ok = setWindowFrame(w, flip(placementFrame(visible, p)));
     raiseWindow(w);
     return ok;
 }
@@ -298,8 +269,8 @@ bool windowIsPlaced(const Window& w, Placement p) {
     CGRect frame;
     if (!getWindowFrame(w, frame)) return false;
     NSRect visibleCocoa = screenForWindowFrame(frame).visibleFrame;
-    CGRect visible = cocoaToAx(visibleCocoa);
-    CGRect target = cocoaToAx(placementFrame(visibleCocoa, p));
+    CGRect visible = flip(visibleCocoa);
+    CGRect target = flip(placementFrame(visibleCocoa, p));
 
     // Only what's on screen counts, and only the edges on the screen's border
     // have to line up: an app that can't get smaller than half the screen (a
@@ -393,16 +364,12 @@ size_t restoreWindowStates(const std::vector<WindowState>& states) {
         }
     }
 
-    // Then place the windows, one app per thread: each Accessibility call waits
-    // for its app to answer, so doing the apps one after another would move the
-    // windows one after another.
-    std::vector<const std::vector<const WindowState *> *> apps;
-    for (const auto& entry : byApp) apps.push_back(&entry.second);
+    // Then place the windows, one app per thread, so they all move at once.
+    std::vector<std::vector<const WindowState *>> apps;
+    for (auto& entry : byApp) apps.push_back(std::move(entry.second));
     std::vector<size_t> placed(apps.size(), 0);  // per app, so no thread shares a counter
-    size_t *placedPerApp = placed.data();
-    const auto *const *appList = apps.data();
-    dispatch_apply(apps.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
-        for (const WindowState *s : *appList[i]) placedPerApp[i] += restoreWindowPlacement(*s) ? 1 : 0;
+    inParallel(apps.size(), [&](size_t i) {
+        for (const WindowState *s : apps[i]) placed[i] += restoreWindowPlacement(*s) ? 1 : 0;
     });
     for (size_t n : placed) restored += n;
     return restored;
@@ -472,13 +439,9 @@ static std::vector<pid_t> regularApps() {
 using AppWindows = std::vector<Window>;
 static std::map<pid_t, AppWindows> fetchWindows(const std::vector<pid_t>& pids) {
     std::vector<AppWindows> fetched(pids.size());
-    AppWindows *out = fetched.data();
-    const pid_t *in = pids.data();
-    dispatch_apply(pids.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
-        @autoreleasepool {
-            out[i] = windowsOfApp(in[i]);
-            for (Window& w : out[i]) w.number = windowNumber(w);
-        }
+    inParallel(pids.size(), [&](size_t i) {
+        fetched[i] = windowsOfApp(pids[i]);
+        for (Window& w : fetched[i]) w.number = windowNumber(w);
     });
     std::map<pid_t, AppWindows> byApp;
     for (size_t i = 0; i < pids.size(); i++) byApp.emplace(pids[i], std::move(fetched[i]));
