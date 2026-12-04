@@ -474,24 +474,33 @@ std::vector<Window> windowsOfApp(pid_t pid) {
     return result;
 }
 
-static bool isRegularApp(pid_t pid) {
-    NSRunningApplication *app = runningApp(pid);
-    return app && app.activationPolicy == NSApplicationActivationPolicyRegular && pid != getpid();
+// Regular apps (the ones with windows in the Dock sense), not this one.
+static std::vector<pid_t> regularApps() {
+    std::vector<pid_t> pids;
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if (app.activationPolicy == NSApplicationActivationPolicyRegular && app.processIdentifier != getpid()) {
+            pids.push_back(app.processIdentifier);
+        }
+    }
+    return pids;
 }
 
-// A regular app's windows with their numbers (none for other apps), so each
-// app is asked once however many of its windows are on screen.
+// These apps' windows, with their numbers, asked one app per thread: each app
+// answers at its own pace, so the slowest one sets the time instead of the sum.
 using AppWindows = std::vector<Window>;
-
-static const AppWindows& appWindows(pid_t pid, std::map<pid_t, AppWindows>& byApp) {
-    auto it = byApp.find(pid);
-    if (it != byApp.end()) return it->second;
-    AppWindows windows;
-    if (isRegularApp(pid)) {
-        windows = windowsOfApp(pid);
-        for (Window& w : windows) w.number = windowNumber(w);
-    }
-    return byApp.emplace(pid, std::move(windows)).first->second;
+static std::map<pid_t, AppWindows> fetchWindows(const std::vector<pid_t>& pids) {
+    std::vector<AppWindows> fetched(pids.size());
+    AppWindows *out = fetched.data();
+    const pid_t *in = pids.data();
+    dispatch_apply(pids.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
+        @autoreleasepool {
+            out[i] = windowsOfApp(in[i]);
+            for (Window& w : out[i]) w.number = windowNumber(w);
+        }
+    });
+    std::map<pid_t, AppWindows> byApp;
+    for (size_t i = 0; i < pids.size(); i++) byApp.emplace(pids[i], std::move(fetched[i]));
+    return byApp;
 }
 
 // Normal (layer 0) on-screen windows, front to back, as {owner pid, CGWindowID}.
@@ -515,11 +524,14 @@ std::vector<CGWindowID> onScreenWindowIDs() {
 }
 
 // On-screen windows in stacking order (front first).
-static std::vector<Window> onScreenWindows(size_t limit, std::map<pid_t, AppWindows>& byApp) {
+using WindowList = std::vector<std::pair<pid_t, CGWindowID>>;
+static std::vector<Window> onScreenWindows(const WindowList& list, size_t limit, const std::map<pid_t, AppWindows>& byApp) {
     std::vector<Window> result;
-    for (const auto& [pid, windowID] : onScreenWindowList()) {
+    for (const auto& [pid, windowID] : list) {
         if (result.size() >= limit) break;
-        for (const Window& w : appWindows(pid, byApp)) {
+        auto it = byApp.find(pid);
+        if (it == byApp.end()) continue;  // not a regular app
+        for (const Window& w : it->second) {
             if (w.number == windowID) { result.push_back(w); break; }
         }
     }
@@ -527,18 +539,23 @@ static std::vector<Window> onScreenWindows(size_t limit, std::map<pid_t, AppWind
 }
 
 std::vector<Window> onScreenWindowsFrontToBack(size_t limit) {
-    std::map<pid_t, AppWindows> byApp;
-    return onScreenWindows(limit, byApp);
+    WindowList list = onScreenWindowList();
+    std::vector<pid_t> regular = regularApps(), onScreen;
+    for (const auto& entry : list) {
+        if (std::find(regular.begin(), regular.end(), entry.first) != regular.end() &&
+            std::find(onScreen.begin(), onScreen.end(), entry.first) == onScreen.end()) {
+            onScreen.push_back(entry.first);
+        }
+    }
+    return onScreenWindows(list, limit, fetchWindows(onScreen));
 }
 
 std::vector<Window> windowsFrontToBack(size_t limit) {
-    std::map<pid_t, AppWindows> byApp;
-    std::vector<Window> result = onScreenWindows(limit, byApp);
-
+    std::map<pid_t, AppWindows> byApp = fetchWindows(regularApps());
+    std::vector<Window> result = onScreenWindows(onScreenWindowList(), limit, byApp);
     // Then the ones that aren't on screen: minimized, or their app is hidden.
-    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
-        if (result.size() >= limit) break;
-        for (const Window& w : appWindows(app.processIdentifier, byApp)) {
+    for (const auto& entry : byApp) {
+        for (const Window& w : entry.second) {
             if (result.size() >= limit) return result;
             if (std::find(result.begin(), result.end(), w) == result.end()) result.push_back(w);
         }
