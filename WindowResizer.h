@@ -51,7 +51,7 @@ struct WindowState {
     bool minimized;
 };
 
-enum class Placement { Left, Right, Full };
+enum class Placement { Left, Right, Top, Bottom, Full };
 
 // Bound how long any accessibility call may block on an unresponsive app.
 void setAccessibilityTimeout(float seconds);
@@ -69,8 +69,10 @@ void raiseWindow(const Window& w);
 // Un-hiding an app does NOT do this by itself.
 void focusWindow(const Window& w);
 
-// Move a window to the left/right half or the whole visible area of the screen it is on.
+// Move a window to a half (left/right/top/bottom) or the whole visible area of the screen it is on.
 bool placeWindow(const Window& w, Placement p);
+// True if the window is (about) where placeWindow would put it.
+bool windowIsPlaced(const Window& w, Placement p);
 // True if the window covers (almost) the whole visible area of its screen.
 bool windowFillsScreen(const Window& w);
 
@@ -78,10 +80,25 @@ bool getWindowState(const Window& w, WindowState& out);
 // Put the window back as saved: its app hidden or not, minimized or not, and
 // its frame. Doesn't raise or focus it; stacking order is up to the caller.
 bool restoreWindowState(const WindowState& s);
+// The same for several windows at once; different apps' windows are placed at
+// the same time. Returns how many it restored.
+size_t restoreWindowStates(const std::vector<WindowState>& states);
 
 bool isAppHidden(pid_t pid);
 bool hideApp(pid_t pid);
 bool unhideApp(pid_t pid);
+
+// ---- Displays ----
+// A display: an ID that survives restarts and reconnects, and its visible area
+// (without menu bar and Dock) in Accessibility coordinates.
+struct DisplayInfo {
+    std::string uuid;
+    CGRect visibleFrame;
+};
+// Connected displays; the first one is the main display (with the menu bar).
+std::vector<DisplayInfo> displays();
+// The display a window is on (holding its center, else overlapping it most).
+DisplayInfo displayForWindowFrame(CGRect axFrame);
 
 // ---- Window picker support ----
 // Focused window of the frontmost app (empty if it's one of our own apps).
@@ -96,6 +113,8 @@ bool bringToFront(const Window& w);
 // Standard windows of regular apps: on-screen ones front to back, then
 // minimized windows and windows of hidden apps. At most `limit`.
 std::vector<Window> windowsFrontToBack(size_t limit);
+// An app's standard windows, in the app's own order (front to back).
+std::vector<Window> windowsOfApp(pid_t pid);
 // Only the on-screen ones (current Space), front to back. At most `limit`.
 std::vector<Window> onScreenWindowsFrontToBack(size_t limit);
 // CGWindowIDs of all normal on-screen windows, front to back. Cheap: no

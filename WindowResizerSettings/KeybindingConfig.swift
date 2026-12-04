@@ -18,11 +18,18 @@ struct Keybinding: Codable, Equatable {
             case "command", "cmd": flags |= UInt64(CGEventFlags.maskCommand.rawValue)
             case "option", "alt": flags |= UInt64(CGEventFlags.maskAlternate.rawValue)
             case "shift": flags |= UInt64(CGEventFlags.maskShift.rawValue)
+            case "leftshift": flags |= UInt64(CGEventFlags.maskShift.rawValue) | Self.leftShiftBit
+            case "rightshift": flags |= UInt64(CGEventFlags.maskShift.rawValue) | Self.rightShiftBit
             default: break
             }
         }
         return flags
     }
+
+    // Which Shift key, as device-dependent bits of the modifier flags
+    // (NX_DEVICELSHIFTKEYMASK / NX_DEVICERSHIFTKEYMASK), same in NSEvent and CGEvent.
+    static let leftShiftBit: UInt64 = 0x2
+    static let rightShiftBit: UInt64 = 0x4
 
     // Same key and same modifiers, regardless of the order they're listed in
     func isSameShortcut(as other: Keybinding) -> Bool {
@@ -43,6 +50,8 @@ struct Keybinding: Codable, Equatable {
             case "command", "cmd": return "Cmd"
             case "option", "alt": return "Opt"
             case "shift": return shiftShownAsSymbol ? nil : "Shift"
+            case "leftshift": return "L Shift"
+            case "rightshift": return "R Shift"
             default: return nil
             }
         }
@@ -134,26 +143,33 @@ struct Keybinding: Codable, Equatable {
 enum KeybindingAction: String, CaseIterable, Codable {
     case resizeLeft = "resizeLeft"
     case resizeRight = "resizeRight"
-    case split = "split"
+    case splitSideBySide = "splitSideBySide"
+    case splitStacked = "splitStacked"
     case hide = "hide"
+    case unhide = "unhide"
     case fullscreen = "fullscreen"
     case undo = "undo"
     case redo = "redo"
     case windowPicker = "windowPicker"
+    case restoreSnapshot = "restoreSnapshot"
 
-    // Opened by holding modifiers alone; no key.
-    var isModifierChord: Bool { self == .windowPicker }
+    // Modifiers alone, no key: the picker opens when they're pressed, the
+    // snapshot is restored when they're let go.
+    var isModifierChord: Bool { self == .windowPicker || self == .restoreSnapshot }
 
     var displayName: String {
         switch self {
         case .resizeLeft: return "Resize Left"
         case .resizeRight: return "Resize Right"
-        case .split: return "Split Windows"
+        case .splitSideBySide: return "Split Side by Side"
+        case .splitStacked: return "Split Top / Bottom"
         case .hide: return "Hide Window"
+        case .unhide: return "Unhide"
         case .fullscreen: return "Fullscreen"
         case .undo: return "Undo"
         case .redo: return "Redo"
         case .windowPicker: return "Window Picker"
+        case .restoreSnapshot: return "Snapshot"
         }
     }
 
@@ -161,12 +177,15 @@ enum KeybindingAction: String, CaseIterable, Codable {
         switch self {
         case .resizeLeft: return "rectangle.lefthalf.filled"
         case .resizeRight: return "rectangle.righthalf.filled"
-        case .split: return "rectangle.split.2x1"
+        case .splitSideBySide: return "rectangle.split.2x1"
+        case .splitStacked: return "rectangle.split.1x2"
         case .hide: return "eye.slash"
+        case .unhide: return "eye"
         case .fullscreen: return "rectangle.fill"
         case .undo: return "arrow.uturn.backward"
         case .redo: return "arrow.uturn.forward"
         case .windowPicker: return "rectangle.stack"
+        case .restoreSnapshot: return "rectangle.on.rectangle"
         }
     }
 
@@ -174,12 +193,15 @@ enum KeybindingAction: String, CaseIterable, Codable {
         switch self {
         case .resizeLeft: return Keybinding(keycode: kVK_LeftArrow, modifiers: ["control", "command"])
         case .resizeRight: return Keybinding(keycode: kVK_RightArrow, modifiers: ["control", "command"])
-        case .split: return Keybinding(keycode: kVK_UpArrow, modifiers: ["control", "command"])
+        case .splitSideBySide: return Keybinding(keycode: kVK_ANSI_Slash, modifiers: ["control", "command"])
+        case .splitStacked: return Keybinding(keycode: kVK_ANSI_Minus, modifiers: ["control", "command"])
         case .hide: return Keybinding(keycode: kVK_DownArrow, modifiers: ["control", "command"])
+        case .unhide: return Keybinding(keycode: kVK_UpArrow, modifiers: ["control", "command"])
         case .fullscreen: return Keybinding(keycode: kVK_Return, modifiers: ["control", "command"])
         case .undo: return Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "command"])   // the < key
         case .redo: return Keybinding(keycode: kVK_ANSI_Period, modifiers: ["control", "command"])  // the > key
         case .windowPicker: return Keybinding(keycode: -1, modifiers: ["control", "option", "command"])
+        case .restoreSnapshot: return Keybinding(keycode: -1, modifiers: ["control", "option", "leftShift"])
         }
     }
 }
@@ -193,15 +215,40 @@ struct WindowPickerConfig: Codable, Equatable {
     var modifiers: [String]? = nil  // default: control + option + command
 }
 
+// MARK: - Snapshots
+
+// Where the windows on screen were. Taken by the shortcut service
+// (WindowResizerServiceCaptureSnapshot), which also restores it.
+struct Snapshot: Codable, Equatable {
+    var id = UUID().uuidString
+    var name: String
+    var takenAt: Date
+    var windows: [SnapshotWindow]  // front to back
+}
+
+struct SnapshotWindow: Codable, Equatable {
+    var app: String      // bundle ID
+    var appName: String
+    var title: String
+    var frame: SnapshotRect
+    var display: String  // display UUID
+    var displayFrame: SnapshotRect
+}
+
+struct SnapshotRect: Codable, Equatable {
+    var x, y, width, height: Double
+}
+
 // MARK: - Config Container
 
 struct KeybindingConfigData: Codable {
     var keybindings: [String: Keybinding]
     var windowPicker: WindowPickerConfig?
+    var snapshots: [Snapshot]?  // only the first is used for now
 
     static var defaults: KeybindingConfigData {
         var bindings: [String: Keybinding] = [:]
-        for action in KeybindingAction.allCases where !action.isModifierChord {
+        for action in KeybindingAction.allCases where action != .windowPicker {
             bindings[action.rawValue] = action.defaultKeybinding
         }
         return KeybindingConfigData(keybindings: bindings)
@@ -222,6 +269,20 @@ struct KeybindingConfigData: Codable {
             return Keybinding(keycode: kVK_ANSI_Period, modifiers: undo.modifiers)
         }
         return action.defaultKeybinding
+    }
+
+    // Configs from before the two splits: "split" (Up) brought back what Hide
+    // hid, so its shortcut becomes Unhide's, and the splits get / and - with
+    // the same modifiers. True if it changed anything.
+    mutating func migrateSplit() -> Bool {
+        guard let old = keybindings.removeValue(forKey: "split") else { return false }
+        if keybindings[KeybindingAction.unhide.rawValue] == nil {
+            keybindings[KeybindingAction.unhide.rawValue] = old
+        }
+        for action in [KeybindingAction.splitSideBySide, .splitStacked] where keybindings[action.rawValue] == nil {
+            keybindings[action.rawValue] = Keybinding(keycode: action.defaultKeybinding.keycode, modifiers: old.modifiers)
+        }
+        return true
     }
 
     mutating func setBinding(_ binding: Keybinding, for action: KeybindingAction) {
@@ -264,7 +325,10 @@ class KeybindingConfigManager: ObservableObject {
         configFile = configDirectory.appendingPathComponent("config.json")
 
         // Load existing config or use defaults
-        config = Self.loadConfig(from: configFile) ?? .defaults
+        var loaded = Self.loadConfig(from: configFile) ?? .defaults
+        let migrated = loaded.migrateSplit()
+        config = loaded
+        if migrated { saveConfig() }
     }
 
     private static func loadConfig(from url: URL) -> KeybindingConfigData? {
@@ -275,6 +339,7 @@ class KeybindingConfigManager: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
             let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
             return try decoder.decode(KeybindingConfigData.self, from: data)
         } catch {
             print("Failed to load config: \(error)")
@@ -289,6 +354,7 @@ class KeybindingConfigManager: ObservableObject {
 
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(config)
             try data.write(to: configFile, options: .atomic)
 
@@ -298,8 +364,24 @@ class KeybindingConfigManager: ObservableObject {
         }
     }
 
+    // Shortcuts only; the snapshot stays.
     func resetToDefaults() {
-        config = .defaults
+        var defaults = KeybindingConfigData.defaults
+        defaults.snapshots = config.snapshots
+        config = defaults
+    }
+
+    var snapshot: Snapshot? { config.snapshots?.first }
+
+    // Save where the windows on screen are now. False if there are none.
+    @discardableResult
+    func takeSnapshot() -> Bool {
+        guard let json = WindowResizerServiceCaptureSnapshot() else { return false }
+        defer { free(json) }
+        guard let windows = try? JSONDecoder().decode([SnapshotWindow].self, from: Data(String(cString: json).utf8)),
+              !windows.isEmpty else { return false }
+        config.snapshots = [Snapshot(name: "Snapshot 1", takenAt: Date(), windows: windows)]
+        return true
     }
 
     func isEnabled(_ action: KeybindingAction) -> Bool {

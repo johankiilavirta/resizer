@@ -21,6 +21,7 @@
 #include "WindowResizerService.h"
 #include "WindowResizer.h"
 #include "WindowCarousel.h"
+#include "Snapshot.h"
 
 // Unlike NSLog, these show their arguments in Console / `log show`
 // (NSLog redacts strings as <private>). View with:
@@ -36,10 +37,10 @@ static NSString *const kFinderBundleID = @"com.apple.finder";
 // ===============================
 // Actions & keybindings
 // ===============================
-enum class Action { None, ResizeLeft, ResizeRight, Split, Hide, Fullscreen, Undo, Redo };
+enum class Action { None, ResizeLeft, ResizeRight, SplitSideBySide, SplitStacked, Hide, Unhide, Fullscreen, Undo, Redo, RestoreSnapshot };
 
 struct Keybinding {
-    int keycode;
+    int keycode;  // -1: a modifier chord, run when the modifiers are let go
     CGEventFlags modifiers;
     bool enabled = true;  // "enabled": false in the config turns the shortcut off
 };
@@ -47,15 +48,31 @@ struct Keybinding {
 static const std::vector<std::pair<std::string, Action>> kActionNames = {
     {"resizeLeft", Action::ResizeLeft},
     {"resizeRight", Action::ResizeRight},
-    {"split", Action::Split},
+    {"splitSideBySide", Action::SplitSideBySide},
+    {"splitStacked", Action::SplitStacked},
     {"hide", Action::Hide},
+    {"unhide", Action::Unhide},
     {"fullscreen", Action::Fullscreen},
     {"undo", Action::Undo},
     {"redo", Action::Redo},
+    {"restoreSnapshot", Action::RestoreSnapshot},
 };
 
 static const CGEventFlags kModifierMask =
     kCGEventFlagMaskControl | kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
+// Which Shift key is down: device-dependent bits in the same flags
+// (NX_DEVICELSHIFTKEYMASK / NX_DEVICERSHIFTKEYMASK). "leftShift" / "rightShift"
+// in the config ask for one side; plain "shift" takes either.
+static const CGEventFlags kLeftShift = 0x2;
+static const CGEventFlags kRightShift = 0x4;
+static const CGEventFlags kShiftSides = kLeftShift | kRightShift;
+
+// Same modifiers held as wanted, and the wanted Shift side if it names one.
+static bool modifiersMatch(CGEventFlags held, CGEventFlags wanted) {
+    if ((held & kModifierMask) != (wanted & kModifierMask)) return false;
+    CGEventFlags side = wanted & kShiftSides;
+    return !side || (held & kShiftSides) == side;
+}
 
 static std::map<Action, Keybinding> g_keybindings;
 
@@ -66,6 +83,8 @@ static const CGEventFlags kDefaultPickerModifiers =
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
 
 static WindowCarousel *g_carousel = nil;
+
+static Snapshot g_snapshot;  // the first of the config's "snapshots"
 
 // Previews need Screen Recording. Ask once per launch while the picker is on;
 // macOS only shows its prompt the first time, after that it's System Settings.
@@ -87,6 +106,8 @@ static CGEventFlags parseModifierList(NSArray *mods) {
         else if ([mod isEqualToString:@"command"] || [mod isEqualToString:@"cmd"]) flags |= kCGEventFlagMaskCommand;
         else if ([mod isEqualToString:@"option"] || [mod isEqualToString:@"alt"]) flags |= kCGEventFlagMaskAlternate;
         else if ([mod isEqualToString:@"shift"]) flags |= kCGEventFlagMaskShift;
+        else if ([mod isEqualToString:@"leftshift"]) flags |= kCGEventFlagMaskShift | kLeftShift;
+        else if ([mod isEqualToString:@"rightshift"]) flags |= kCGEventFlagMaskShift | kRightShift;
     }
     return flags;
 }
@@ -96,12 +117,15 @@ static std::map<Action, Keybinding> defaultKeybindings() {
     return {
         {Action::ResizeLeft, {123, mods}},   // Left arrow
         {Action::ResizeRight, {124, mods}},  // Right arrow
-        {Action::Split, {126, mods}},        // Up arrow
-        {Action::Hide, {125, mods}},         // Down arrow
+        {Action::SplitSideBySide, {44, mods}},  // the / key
+        {Action::SplitStacked, {27, mods}},     // the - key
+        {Action::Hide, {125, mods}},            // Down arrow
+        {Action::Unhide, {126, mods}},          // Up arrow
         {Action::Fullscreen, {36, mods}},    // Return
         // The , and . keys (labelled < and >), without Shift.
         {Action::Undo, {43, mods}},
         {Action::Redo, {47, mods}},
+        {Action::RestoreSnapshot, {-1, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kLeftShift}},
     };
 }
 
@@ -118,6 +142,7 @@ static void loadKeybindings() {
     bool configHasRedo = false;
     bool pickerEnabled = true;
     CGEventFlags pickerModifiers = kDefaultPickerModifiers;
+    Snapshot snapshot;
 
     NSData *data = [NSData dataWithContentsOfFile:configPath()];
     if (data) {
@@ -133,6 +158,10 @@ static void loadKeybindings() {
             if ([picker isKindOfClass:[NSDictionary class]]) {
                 if ([picker[@"enabled"] isKindOfClass:[NSNumber class]]) pickerEnabled = [picker[@"enabled"] boolValue];
                 if ([picker[@"modifiers"] isKindOfClass:[NSArray class]]) pickerModifiers = parseModifierList(picker[@"modifiers"]);
+            }
+            NSArray *snapshots = dict[@"snapshots"];
+            if ([snapshots isKindOfClass:[NSArray class]] && [snapshots.firstObject isKindOfClass:[NSDictionary class]]) {
+                snapshot = parseSnapshot(((NSDictionary *)snapshots.firstObject)[@"windows"]);
             }
             if ([dict[@"keybindings"] isKindOfClass:[NSDictionary class]]) dict = dict[@"keybindings"];
 
@@ -159,7 +188,9 @@ static void loadKeybindings() {
     g_keybindings = bindings;
     g_pickerEnabled = pickerEnabled;
     g_pickerModifiers = pickerModifiers ? pickerModifiers : kDefaultPickerModifiers;
+    g_snapshot = snapshot;
     requestScreenCaptureIfNeeded();
+    LOG("Snapshot: %zu windows", g_snapshot.size());
     LOG("Window picker: %{public}s, modifiers=0x%llx", g_pickerEnabled ? "on" : "off",
         (unsigned long long)g_pickerModifiers);
     for (const auto& entry : kActionNames) {
@@ -171,8 +202,7 @@ static void loadKeybindings() {
 
 static Action matchAction(int keycode, CGEventFlags flags) {
     for (const auto& entry : g_keybindings) {
-        if (entry.second.enabled && entry.second.keycode == keycode &&
-            (flags & kModifierMask) == entry.second.modifiers) {
+        if (entry.second.enabled && entry.second.keycode == keycode && modifiersMatch(flags, entry.second.modifiers)) {
             return entry.first;
         }
     }
@@ -230,7 +260,7 @@ static std::deque<Window> g_recentWindows;  // most recently focused first, no d
 static std::deque<HistoryStep> g_undo;      // most recent first
 static std::deque<HistoryStep> g_redo;      // most recent first; cleared by any new action
 static std::vector<Window> g_lastSplit;              // {left, right} from the last split
-static std::vector<WindowState> g_lastHide;          // what the last hide hid, for split to bring back
+static std::vector<WindowState> g_lastHide;          // what the last hide hid, for unhide to bring back
 static Window g_lastHideFocus;                       // the window you were in when you hid them
 
 // The settings panel is part of this app.
@@ -350,8 +380,7 @@ static void pushUndo(const std::vector<Window>& windows) {
 // then raise them back to front so they end up stacked in the saved order,
 // then focus the window you were in. Returns how many windows it restored.
 static size_t restoreStep(const HistoryStep& step) {
-    size_t restored = 0;
-    for (const auto& s : step.windows) restored += restoreWindowState(s) ? 1 : 0;
+    size_t restored = restoreWindowStates(step.windows);
 
     for (auto it = step.windows.rbegin(); it != step.windows.rend(); ++it) {
         if (!it->appHidden && !it->minimized && isWindowAlive(it->window)) raiseWindow(it->window);
@@ -368,8 +397,8 @@ static void place(Placement p) {
     placeWindow(w, p);
 }
 
-// If the last action was a hide and those apps are still hidden, bring the
-// windows back exactly where they were. Returns true if it did.
+// If the apps the last hide hid are still hidden, bring their windows back
+// exactly where they were. Returns true if it did.
 static bool restoreLastHide() {
     std::vector<WindowState> hidden;
     hidden.swap(g_lastHide);
@@ -400,9 +429,11 @@ static bool restoreLastHide() {
     return true;
 }
 
-static void split() {
-    if (restoreLastHide()) return;
-
+// The window you're in and the one you were in before it, each on half the
+// screen: side by side, or stacked (top / bottom). Whichever is already further
+// left (or higher up) goes first; if the two are already split that way, they
+// swap. The window you're in stays on top.
+static void split(bool stacked) {
     Window current = currentWindow();
     noteFocusedWindow(current);
     pruneRecentWindows();
@@ -415,20 +446,35 @@ static void split() {
     Window a = g_recentWindows[0];  // the window you're in
     Window b = g_recentWindows[1];  // the one before it
 
-    // Keep whichever window is already further left on the left.
+    Placement firstHalf = stacked ? Placement::Top : Placement::Left;
+    Placement secondHalf = stacked ? Placement::Bottom : Placement::Right;
+    Window first = a, second = b;
     CGRect fa, fb;
-    Window left = a, right = b;
-    if (getWindowFrame(a, fa) && getWindowFrame(b, fb) && CGRectGetMidX(fa) > CGRectGetMidX(fb)) {
-        left = b;
-        right = a;
+    if (!isAppHidden(b.pid) && windowIsPlaced(a, firstHalf) && windowIsPlaced(b, secondHalf)) {
+        first = b;  // already split this way: swap
+        second = a;
+    } else if (!isAppHidden(b.pid) && windowIsPlaced(b, firstHalf) && windowIsPlaced(a, secondHalf)) {
+        // already split this way, the other way round: swap
+    } else if (getWindowFrame(a, fa) && getWindowFrame(b, fb) &&
+               (stacked ? CGRectGetMidY(fa) > CGRectGetMidY(fb) : CGRectGetMidX(fa) > CGRectGetMidX(fb))) {
+        first = b;
+        second = a;
     }
 
-    pushUndo({left, right});
+    pushUndo({first, second});
     unhideApp(b.pid);
-    placeWindow(left, Placement::Left);
-    placeWindow(right, Placement::Right);
+    placeWindow(first, firstHalf);
+    placeWindow(second, secondHalf);
     raiseWindow(a);  // keep the window you were in on top
-    g_lastSplit = {left, right};
+    g_lastSplit = {first, second};
+}
+
+// Up undoes Down: bring back what the last hide hid.
+static void unhide() {
+    if (!restoreLastHide()) {
+        LOG("Unhide: nothing hidden by the last hide");
+        NSBeep();
+    }
 }
 
 static void hide() {
@@ -503,6 +549,29 @@ static void redo() {
     moveInHistory(g_redo, g_undo);
 }
 
+// Put the saved windows back, each over the windows that aren't in the
+// snapshot, in the saved order, with the front one focused. One undo step.
+static void restoreSnapshot() {
+    if (g_snapshot.empty()) {
+        LOG("Snapshot: none taken yet");
+        NSBeep();
+        return;
+    }
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    std::vector<WindowState> targets = snapshotTargets(g_snapshot);
+    if (targets.empty()) {
+        LOG("Snapshot: none of its windows are open");
+        NSBeep();
+        return;
+    }
+    std::vector<Window> windows;
+    for (const auto& t : targets) windows.push_back(t.window);
+    pushUndo(windows);
+    restoreStep({targets, targets.front().window});
+    LOG("Snapshot: placed %zu of %zu windows in %llu ms", targets.size(), g_snapshot.size(),
+        (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1000000);
+}
+
 static const char *actionName(Action action) {
     for (const auto& entry : kActionNames) {
         if (entry.second == action) return entry.first.c_str();
@@ -512,20 +581,18 @@ static const char *actionName(Action action) {
 
 static void runAction(Action action) {
     LOG("Hotkey: %{public}s", actionName(action));
-    // "Split brings back what hide hid" only applies right after a hide.
-    if (action != Action::Split) {
-        g_lastHide.clear();
-        g_lastHideFocus = Window();
-    }
 
     switch (action) {
         case Action::ResizeLeft: place(Placement::Left); break;
         case Action::ResizeRight: place(Placement::Right); break;
         case Action::Fullscreen: place(Placement::Full); break;
-        case Action::Split: split(); break;
+        case Action::SplitSideBySide: split(false); break;
+        case Action::SplitStacked: split(true); break;
         case Action::Hide: hide(); break;
+        case Action::Unhide: unhide(); break;
         case Action::Undo: undo(); break;
         case Action::Redo: redo(); break;
+        case Action::RestoreSnapshot: restoreSnapshot(); break;
         case Action::None: break;
     }
 }
@@ -558,8 +625,6 @@ static std::vector<Window> windowsAffectedByPick(const Window& target) {
 static void pickWindow(const Window& w) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:w.pid];
     LOG("Picker: bringing %{public}@ forward", app.localizedName);
-    g_lastHide.clear();
-    g_lastHideFocus = Window();
     pushUndo(windowsAffectedByPick(w));
     bringToFront(w);
 }
@@ -574,7 +639,7 @@ static int digitForKeycode(int keycode) {
 }
 
 static bool pickerModifiersHeld(CGEventFlags flags) {
-    return g_pickerEnabled && g_pickerModifiers && (flags & kModifierMask) == g_pickerModifiers;
+    return g_pickerEnabled && g_pickerModifiers && modifiersMatch(flags, g_pickerModifiers);
 }
 
 static bool pickerVisible() {
@@ -620,8 +685,40 @@ static bool carouselKey(int keycode, CGEventFlags flags, bool autorepeat) {
 // The picker opens as soon as the chord is pressed and stays open after it's
 // released. Once everything has been let go, pressing your shortcut modifiers
 // (e.g. Ctrl+Opt) again closes it; so does Esc or clicking outside it.
+// Modifier chord shortcuts run when everything is let go, and only if no key
+// or click came in between (so Ctrl+Opt+Shift+K in another app doesn't count).
+static CGEventFlags g_chordHeld = 0;   // every modifier held since they were last all up
+static bool g_chordInterrupted = false;
+
+static void chordModifiersChanged(CGEventFlags flags) {
+    if (flags & kModifierMask) {
+        g_chordHeld |= flags & (kModifierMask | kShiftSides);
+        return;
+    }
+    CGEventFlags chord = g_chordHeld;
+    bool interrupted = g_chordInterrupted;
+    g_chordHeld = 0;
+    g_chordInterrupted = false;
+    if (!chord) return;
+    if (!interrupted) {
+        for (const auto& entry : g_keybindings) {
+            const Keybinding& kb = entry.second;
+            if (kb.enabled && kb.keycode < 0 && modifiersMatch(chord, kb.modifiers)) {
+                Action action = entry.first;
+                dispatch_async(dispatch_get_main_queue(), ^{ runAction(action); });
+                return;
+            }
+        }
+    }
+    if (__builtin_popcountll(chord & kModifierMask) >= 2) {
+        LOG("Chord let go: 0x%llx, %{public}s", (unsigned long long)chord,
+            interrupted ? "a key or click came in between" : "no shortcut uses it");
+    }
+}
+
 static void modifiersChanged(CGEventFlags flags) {
     CGEventFlags mods = flags & kModifierMask;
+    chordModifiersChanged(flags);
 
     if (!pickerVisible()) {
         if (pickerModifiersHeld(flags)) {
@@ -660,12 +757,14 @@ static CGEventRef eventCallback(CGEventTapProxy, CGEventType type, CGEventRef ev
         return event;
     }
     if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) {
+        g_chordInterrupted = true;
         // Clicking anywhere outside the picker closes it.
         CGPoint location = CGEventGetLocation(event);
         if (g_carousel.visible && ![g_carousel containsGlobalPoint:location]) [g_carousel hide];
         return event;
     }
     if (type != kCGEventKeyDown) return event;
+    g_chordInterrupted = true;
 
     int keycode = (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     CGEventFlags flags = CGEventGetFlags(event);
@@ -792,4 +891,13 @@ void WindowResizerServiceStart(void) {
 
 void WindowResizerServiceSetPaused(bool paused) {
     g_paused = paused;
+    g_chordHeld = 0;  // the event tap doesn't see what happens meanwhile
+    g_chordInterrupted = false;
+}
+
+char *WindowResizerServiceCaptureSnapshot(void) {
+    if (!AXIsProcessTrusted()) return nullptr;
+    NSString *json = captureSnapshotJSON();
+    LOG("Snapshot: %{public}s", json ? "taken" : "no windows on screen");
+    return json ? strdup(json.UTF8String) : nullptr;
 }

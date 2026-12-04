@@ -128,6 +128,33 @@ static NSScreen *screenForWindowFrame(CGRect axFrame) {
     return best ?: [NSScreen mainScreen];
 }
 
+// Stable across restarts and reconnects, unlike the display number.
+static std::string displayUUID(NSScreen *screen) {
+    NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+    if (!number) return "";
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(number.unsignedIntValue);
+    if (!uuid) return "";
+    CFStringRef string = CFUUIDCreateString(kCFAllocatorDefault, uuid);
+    CFRelease(uuid);
+    std::string result = ((__bridge NSString *)string).UTF8String ?: "";
+    CFRelease(string);
+    return result;
+}
+
+static DisplayInfo displayInfo(NSScreen *screen) {
+    return {displayUUID(screen), cocoaToAx(screen.visibleFrame)};
+}
+
+std::vector<DisplayInfo> displays() {
+    std::vector<DisplayInfo> result;
+    for (NSScreen *screen in [NSScreen screens]) result.push_back(displayInfo(screen));
+    return result;
+}
+
+DisplayInfo displayForWindowFrame(CGRect axFrame) {
+    return displayInfo(screenForWindowFrame(axFrame));
+}
+
 // ===============================
 // Geometry
 // ===============================
@@ -139,6 +166,11 @@ bool getWindowFrame(const Window& w, CGRect& out) {
     if (!copyAXValue(w.element.get(), kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size)) return false;
     out = CGRectMake(pos.x, pos.y, size.width, size.height);
     return true;
+}
+
+static bool framesMatch(CGRect a, CGRect b) {
+    return std::fabs(a.origin.x - b.origin.x) < 1 && std::fabs(a.origin.y - b.origin.y) < 1 &&
+           std::fabs(a.size.width - b.size.width) < 1 && std::fabs(a.size.height - b.size.height) < 1;
 }
 
 bool setWindowFrame(const Window& w, CGRect frame) {
@@ -166,15 +198,20 @@ bool setWindowFrame(const Window& w, CGRect frame) {
     }
     if (hadEnhanced) AXUIElementSetAttributeValue(app, enhancedAttr, kCFBooleanFalse);
 
-    // Size, then position, then size again: macOS clamps windows so they stay on
-    // screen, so whichever is set first can be adjusted by the system. Doing size
-    // twice makes the result independent of the starting frame (and of moving
-    // between displays of different sizes).
+    // Position, then size: the window moves, then takes its new size, with no
+    // visible resize in place first. macOS keeps windows on screen, so it can
+    // push a position that only fits at the new size (e.g. a big window moving
+    // to a smaller display); if the result is off, set both again, now that
+    // the size fits.
     CGSize size = frame.size;
     CGPoint pos = frame.origin;
-    setAXValue(win, kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size);
     bool posOK = setAXValue(win, kAXPositionAttribute, (AXValueType)kAXValueCGPointType, &pos);
     bool sizeOK = setAXValue(win, kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size);
+    CGRect now;
+    if (posOK && sizeOK && getWindowFrame(w, now) && !framesMatch(now, frame)) {
+        posOK = setAXValue(win, kAXPositionAttribute, (AXValueType)kAXValueCGPointType, &pos);
+        sizeOK = setAXValue(win, kAXSizeAttribute, (AXValueType)kAXValueCGSizeType, &size);
+    }
 
     if (hadEnhanced) AXUIElementSetAttributeValue(app, enhancedAttr, kCFBooleanTrue);
     if (app) CFRelease(app);
@@ -202,13 +239,11 @@ void focusWindow(const Window& w) {
     AXUIElementPerformAction(w.element.get(), kAXRaiseAction);
 }
 
-bool placeWindow(const Window& w, Placement p) {
-    CGRect current;
-    if (!getWindowFrame(w, current)) return false;
-
-    NSRect visible = screenForWindowFrame(current).visibleFrame;  // excludes menu bar and Dock
+// Where a placement puts a window on a screen (Cocoa coordinates).
+static NSRect placementFrame(NSRect visible, Placement p) {
     CGFloat leftWidth = std::floor(visible.size.width / 2.0);
-    NSRect target = visible;
+    CGFloat topHeight = std::floor(visible.size.height / 2.0);
+    NSRect target = visible;  // origin at the bottom left
     switch (p) {
         case Placement::Left:
             target.size.width = leftWidth;
@@ -217,13 +252,51 @@ bool placeWindow(const Window& w, Placement p) {
             target.origin.x += leftWidth;
             target.size.width = visible.size.width - leftWidth;
             break;
+        case Placement::Top:
+            target.origin.y += visible.size.height - topHeight;
+            target.size.height = topHeight;
+            break;
+        case Placement::Bottom:
+            target.size.height = visible.size.height - topHeight;
+            break;
         case Placement::Full:
             break;
     }
+    return target;
+}
 
-    bool ok = setWindowFrame(w, cocoaToAx(target));
+bool placeWindow(const Window& w, Placement p) {
+    CGRect current;
+    if (!getWindowFrame(w, current)) return false;
+
+    NSRect visible = screenForWindowFrame(current).visibleFrame;  // excludes menu bar and Dock
+    bool ok = setWindowFrame(w, cocoaToAx(placementFrame(visible, p)));
     raiseWindow(w);
     return ok;
+}
+
+bool windowIsPlaced(const Window& w, Placement p) {
+    CGRect frame;
+    if (!getWindowFrame(w, frame)) return false;
+    NSRect visibleCocoa = screenForWindowFrame(frame).visibleFrame;
+    CGRect visible = cocoaToAx(visibleCocoa);
+    CGRect target = cocoaToAx(placementFrame(visibleCocoa, p));
+
+    // Only what's on screen counts, and only the edges on the screen's border
+    // have to line up: an app that can't get smaller than half the screen (a
+    // minimum size) sticks out past the middle or off the screen edge.
+    CGRect shown = CGRectIntersection(frame, visible);
+    if (CGRectIsNull(shown)) return false;
+    CGRect inside = CGRectIntersection(shown, target);  // mostly in its half: at least 3/4
+    if (CGRectIsNull(inside) || inside.size.width * inside.size.height < 0.75 * shown.size.width * shown.size.height) return false;
+
+    const CGFloat slack = 24;  // some apps size in steps (a terminal's character grid)
+    auto near = [&](CGFloat a, CGFloat b) { return std::fabs(a - b) <= slack; };
+    if (near(CGRectGetMinX(target), CGRectGetMinX(visible)) && !near(CGRectGetMinX(shown), CGRectGetMinX(target))) return false;
+    if (near(CGRectGetMaxX(target), CGRectGetMaxX(visible)) && !near(CGRectGetMaxX(shown), CGRectGetMaxX(target))) return false;
+    if (near(CGRectGetMinY(target), CGRectGetMinY(visible)) && !near(CGRectGetMinY(shown), CGRectGetMinY(target))) return false;
+    if (near(CGRectGetMaxY(target), CGRectGetMaxY(visible)) && !near(CGRectGetMaxY(shown), CGRectGetMaxY(target))) return false;
+    return true;
 }
 
 bool windowFillsScreen(const Window& w) {
@@ -278,19 +351,9 @@ bool getWindowState(const Window& w, WindowState& out) {
     return true;
 }
 
-static bool framesMatch(CGRect a, CGRect b) {
-    return std::fabs(a.origin.x - b.origin.x) < 1 && std::fabs(a.origin.y - b.origin.y) < 1 &&
-           std::fabs(a.size.width - b.size.width) < 1 && std::fabs(a.size.height - b.size.height) < 1;
-}
-
-bool restoreWindowState(const WindowState& s) {
-    if (!isWindowAlive(s.window)) return false;
-
-    if (s.appHidden) {
-        return hideApp(s.window.pid);
-    }
-    unhideApp(s.window.pid);
-
+// The window part of restoring: minimized or not, and the frame. Only
+// Accessibility calls, so it can run off the main thread.
+static bool restoreWindowPlacement(const WindowState& s) {
     if (s.minimized) {
         return isWindowMinimized(s.window) ||
                AXUIElementSetAttributeValue(s.window.element.get(), kAXMinimizedAttribute, kCFBooleanTrue) ==
@@ -302,6 +365,39 @@ bool restoreWindowState(const WindowState& s) {
     CGRect now;
     if (!isWindowMinimized(s.window) && getWindowFrame(s.window, now) && framesMatch(now, s.frame)) return true;
     return setWindowFrame(s.window, s.frame);  // also un-minimizes
+}
+
+bool restoreWindowState(const WindowState& s) {
+    return restoreWindowStates({s}) == 1;
+}
+
+size_t restoreWindowStates(const std::vector<WindowState>& states) {
+    // Hide or show the apps here (NSRunningApplication wants the main thread).
+    size_t restored = 0;
+    std::map<pid_t, std::vector<const WindowState *>> byApp;
+    for (const auto& s : states) {
+        if (!isWindowAlive(s.window)) continue;
+        if (s.appHidden) {
+            restored += hideApp(s.window.pid) ? 1 : 0;
+        } else {
+            unhideApp(s.window.pid);
+            byApp[s.window.pid].push_back(&s);
+        }
+    }
+
+    // Then place the windows, one app per thread: each Accessibility call waits
+    // for its app to answer, so doing the apps one after another would move the
+    // windows one after another.
+    std::vector<const std::vector<const WindowState *> *> apps;
+    for (const auto& entry : byApp) apps.push_back(&entry.second);
+    std::vector<size_t> placed(apps.size(), 0);  // per app, so no thread shares a counter
+    size_t *placedPerApp = placed.data();
+    const auto *const *appList = apps.data();
+    dispatch_apply(apps.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
+        for (const WindowState *s : *appList[i]) placedPerApp[i] += restoreWindowPlacement(*s) ? 1 : 0;
+    });
+    for (size_t n : placed) restored += n;
+    return restored;
 }
 
 // ===============================
@@ -379,6 +475,10 @@ static std::vector<Window> standardWindowsOfApp(pid_t pid) {
     }
     CFRelease(app);
     return result;
+}
+
+std::vector<Window> windowsOfApp(pid_t pid) {
+    return standardWindowsOfApp(pid);
 }
 
 static bool contains(const std::vector<Window>& list, const Window& w) {

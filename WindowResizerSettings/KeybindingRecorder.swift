@@ -119,11 +119,13 @@ final class KeyCaptureNSView: NSView {
     var onCancel: (() -> Void)?
     var modifiersOnly = false
     private var heldChord: NSEvent.ModifierFlags = []  // every modifier held since the last release
+    private var heldShiftSides: UInt64 = 0             // which Shift keys, left and/or right
 
     var isRecording = false {
         didSet {
             guard isRecording != oldValue else { return }
             heldChord = []
+            heldShiftSides = 0
             ServicePause.recordingChanged(isRecording)
             if isRecording {
                 window?.makeFirstResponder(self)
@@ -196,10 +198,17 @@ final class KeyCaptureNSView: NSView {
         let held = event.modifierFlags.intersection([.control, .option, .command, .shift])
         if !held.isEmpty {
             heldChord.formUnion(held)
+            heldShiftSides |= UInt64(event.modifierFlags.rawValue) & (Keybinding.leftShiftBit | Keybinding.rightShiftBit)
             return
         }
-        let chord = Self.names(of: heldChord)
+        // A chord remembers which Shift it was held with, if only one.
+        var chord = Self.names(of: heldChord)
+        if let i = chord.firstIndex(of: "shift") {
+            if heldShiftSides == Keybinding.leftShiftBit { chord[i] = "leftShift" }
+            if heldShiftSides == Keybinding.rightShiftBit { chord[i] = "rightShift" }
+        }
         heldChord = []
+        heldShiftSides = 0
         if chord.count >= 2 {
             onCapture?(Keybinding(keycode: -1, modifiers: chord))
         } else if !chord.isEmpty {

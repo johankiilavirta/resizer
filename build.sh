@@ -19,6 +19,7 @@ OBJC_SOURCES=(
     WindowResizerUnified.mm
     WindowResizer.mm
     WindowCarousel.mm
+    Snapshot.mm
 )
 SWIFT_SOURCES=(
     WindowResizerSettings/KeybindingConfig.swift

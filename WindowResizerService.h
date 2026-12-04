@@ -18,6 +18,11 @@ void WindowResizerServiceStart(void);
 // instead of being acted on (and swallowed). Main thread.
 void WindowResizerServiceSetPaused(bool paused);
 
+// The windows on screen now, front to back, as JSON: the "windows" of a
+// snapshot in config.json. Main thread. NULL if there are none or Accessibility
+// isn't granted. Free the result with free().
+char *WindowResizerServiceCaptureSnapshot(void);
+
 #ifdef __cplusplus
 }
 #endif

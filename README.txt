@@ -37,10 +37,16 @@ KEYBOARD SHORTCUTS (default)
 ----------------------------
 Ctrl+Cmd+Left   : Resize to LEFT 50%
 Ctrl+Cmd+Right  : Resize to RIGHT 50%
-Ctrl+Cmd+Up     : Split your last 2 windows side-by-side
-                  (right after a Hide: bring the hidden windows back instead)
+Ctrl+Cmd+/      : SPLIT side by side: the window you're in and the one before
+                  it, left and right halves (the one already further left
+                  goes left)
+Ctrl+Cmd+-      : SPLIT top / bottom: the same two windows, stacked
+                  Either split again, while the two windows are still split
+                  that way, swaps them (left <-> right, top <-> bottom).
 Ctrl+Cmd+Down   : Hide the current app; if you're in a window from the last
                   split, hide both apps of that split
+Ctrl+Cmd+Up     : UNHIDE: bring back what the last Hide hid, where it was
+                  (beeps if those apps aren't hidden anymore)
 Ctrl+Cmd+Enter  : Resize to FULLSCREEN (visible area, Dock stays visible)
 Ctrl+Cmd+,      : UNDO (the < key, no Shift); again to go further back (20 steps).
                   Puts windows back as they were: size and place, minimized or
@@ -67,6 +73,30 @@ Change the chord in the settings panel (hold the new modifiers, at least two,
 then let go), or in config.json:
   "windowPicker": { "modifiers": ["control", "shift"] }
 
+SNAPSHOT
+Camera button in the settings panel's Snapshot row: save where the windows you
+can see are (current desktop, not fully hidden behind others, at most 20):
+which app, title, size and place, display, and which is in front of which.
+The button shows a check mark when it's saved. Pressing it again replaces the
+snapshot.
+Ctrl+Opt+Left Shift : Put the snapshot back. Runs when you let go of the keys,
+                  and only if you didn't press another key or click in between.
+                  Right Shift doesn't count. In the config the chord is
+                  ["control", "option", "leftShift"]; "rightShift" and "shift"
+                  (either) work too. Recording a chord in the settings panel
+                  keeps the side of Shift you held.
+  Each saved window goes to its best match among the windows open now: same
+  title, else a similar title, else the next window of that app front to back.
+  Matched windows come back if minimized or hidden and end up above everything
+  else, stacked as saved, the front one focused. Windows that aren't in the
+  snapshot stay where they are, behind.
+  Apps that aren't running are skipped (not started). An app with fewer windows
+  than saved fills what it can; extra windows are left alone.
+  If a display was moved or resized, windows keep their place relative to it;
+  if it's gone, they go to the same place on the main display.
+  Windows on other desktops (Spaces) can't be moved there; they're skipped.
+  Undo (Ctrl+Cmd+,) puts everything back as it was before.
+
 Windows are placed on the display they're currently on.
 Shortcuts are consumed, so the frontmost app doesn't also receive them.
 
@@ -87,8 +117,10 @@ Or edit ~/.config/windowresizer/config.json by hand:
   "keybindings": {
     "resizeLeft":  { "keycode": 123, "modifiers": ["control", "command"] },
     "resizeRight": { "keycode": 124, "modifiers": ["control", "command"] },
-    "split":       { "keycode": 126, "modifiers": ["control", "command"] },
+    "splitSideBySide": { "keycode": 44, "modifiers": ["control", "command"] },
+    "splitStacked": { "keycode": 27, "modifiers": ["control", "command"] },
     "hide":        { "keycode": 125, "modifiers": ["control", "command"] },
+    "unhide":      { "keycode": 126, "modifiers": ["control", "command"] },
     "fullscreen":  { "keycode": 36,  "modifiers": ["control", "command"] },
     "undo":        { "keycode": 43,  "modifiers": ["control", "command"] },
     "redo":        { "keycode": 47,  "modifiers": ["control", "command"] }
@@ -96,7 +128,7 @@ Or edit ~/.config/windowresizer/config.json by hand:
 }
 
 Turn one off with "enabled": false, e.g.
-    "split": { "keycode": 126, "modifiers": ["control", "command"], "enabled": false }
+    "splitStacked": { "keycode": 27, "modifiers": ["control", "command"], "enabled": false }
 and the window picker with "windowPicker": { "enabled": false }.
 
 Changes are applied automatically (no restart needed). Actions left out keep
@@ -105,7 +137,8 @@ their defaults.
 
 KEY CODES
 ---------
-Left=123  Right=124  Up=126  Down=125  Enter=36  Space=49  /=44  ,=43  .=47
+Left=123  Right=124  Up=126  Down=125  Enter=36  Space=49  /=44  -=27  ,=43  .=47
+(Key codes are physical keys, U.S. layout positions.)
 
 
 PERMISSIONS
@@ -152,6 +185,7 @@ WindowResizerSettings/   - Settings panel source (SwiftUI menu bar panel)
   └── KeybindingRecorder.swift         - Keyboard shortcut capture
 WindowResizer.mm         - Window resizing implementation
 WindowCarousel.mm        - Window picker (carousel)
+Snapshot.mm              - Snapshots: capture and matching windows back up
 WindowResizer.h          - Library header
 Info.plist               - The app's Info.plist
 build.sh                 - Build script

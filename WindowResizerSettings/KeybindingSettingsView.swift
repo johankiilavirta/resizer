@@ -29,7 +29,7 @@ struct KeybindingSettingsView: View {
             // Footer with reset button
             footerView
         }
-        .frame(width: 340, height: 470)
+        .frame(width: 340, height: 612)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .confirmationDialog(
@@ -92,6 +92,7 @@ struct KeybindingRow: View {
     let action: KeybindingAction
     @ObservedObject var configManager: KeybindingConfigManager
     @State private var isRecording = false
+    @State private var justTaken = false
 
     private var isEnabled: Bool { configManager.isEnabled(action) }
 
@@ -111,10 +112,18 @@ struct KeybindingRow: View {
                     .foregroundStyle(isEnabled ? .secondary : .tertiary)
                     .frame(width: 24)
 
-                Text(action.displayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .strikethrough(!isEnabled)
-                    .foregroundStyle(isEnabled ? .primary : .tertiary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(action.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .strikethrough(!isEnabled)
+                        .foregroundStyle(isEnabled ? .primary : .tertiary)
+                    // TEMPORARY, for checking snapshots; remove with the 520 -> 516 panel height.
+                    if action == .restoreSnapshot, let snapshot = configManager.snapshot {
+                        Text(snapshot.windows.count == 1 ? "1 window" : "\(snapshot.windows.count) windows")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 Spacer()
             }
@@ -123,7 +132,18 @@ struct KeybindingRow: View {
                 guard !isRecording else { return }
                 configManager.setEnabled(!isEnabled, for: action)
             }
-            .help(isEnabled ? "Click to turn off" : "Click to turn on")
+
+            if action == .restoreSnapshot {
+                Button(action: takeSnapshot) {
+                    Image(systemName: justTaken ? "checkmark" : "camera")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(snapshotHelp)
+            }
 
             KeybindingButton(
                 keybinding: binding,
@@ -139,5 +159,25 @@ struct KeybindingRow: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(isRecording ? Color.accentColor.opacity(0.1) : Color.clear)
         )
+    }
+
+    // MARK: Snapshot
+
+    private func takeSnapshot() {
+        guard configManager.takeSnapshot() else {
+            NSSound.beep()
+            return
+        }
+        justTaken = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { justTaken = false }
+    }
+
+    private var snapshotHelp: String {
+        guard let snapshot = configManager.snapshot else {
+            return "Snapshot the windows on screen now"
+        }
+        var apps: [String] = []
+        for window in snapshot.windows where !apps.contains(window.appName) { apps.append(window.appName) }
+        return "Snapshot the windows on screen now, replacing this one: \(apps.joined(separator: ", "))"
     }
 }
