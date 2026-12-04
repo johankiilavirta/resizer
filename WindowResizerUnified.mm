@@ -708,10 +708,10 @@ static void chordModifiersChanged(CGEventFlags flags, double time) {
             }
         }
     }
-    if (__builtin_popcountll(chord & kModifierMask) >= 2) {
-        LOG("Chord let go: 0x%llx, %{public}s", (unsigned long long)chord,
-            interrupted ? "a key or click came in between" : "no shortcut uses it");
-    }
+    // Debug level: not stored unless streamed (log stream --level debug), since
+    // every Ctrl+Opt+key shortcut also lets go of a Ctrl+Opt chord.
+    os_log_debug(serviceLog(), "Chord let go: 0x%llx, %{public}s", (unsigned long long)chord,
+                 interrupted ? "a key or click came in between" : "no shortcut uses it");
 }
 
 static void modifiersChanged(NSEvent *event) {
