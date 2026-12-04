@@ -441,6 +441,7 @@ std::string windowTitle(const Window& w) {
 }
 
 CGWindowID windowNumber(const Window& w) {
+    if (w.number) return w.number;
     CGWindowID id = 0;
     if (!w || _AXUIElementGetWindow(w.element.get(), &id) != kAXErrorSuccess) return 0;
     return id;
@@ -478,16 +479,17 @@ static bool isRegularApp(pid_t pid) {
     return app && app.activationPolicy == NSApplicationActivationPolicyRegular && pid != getpid();
 }
 
-// A regular app's windows with their CGWindowIDs (none for other apps), so
-// each app is asked once however many of its windows are on screen.
-using AppWindows = std::vector<std::pair<CGWindowID, Window>>;
+// A regular app's windows with their numbers (none for other apps), so each
+// app is asked once however many of its windows are on screen.
+using AppWindows = std::vector<Window>;
 
 static const AppWindows& appWindows(pid_t pid, std::map<pid_t, AppWindows>& byApp) {
     auto it = byApp.find(pid);
     if (it != byApp.end()) return it->second;
     AppWindows windows;
     if (isRegularApp(pid)) {
-        for (const Window& w : windowsOfApp(pid)) windows.push_back({windowNumber(w), w});
+        windows = windowsOfApp(pid);
+        for (Window& w : windows) w.number = windowNumber(w);
     }
     return byApp.emplace(pid, std::move(windows)).first->second;
 }
@@ -517,8 +519,8 @@ static std::vector<Window> onScreenWindows(size_t limit, std::map<pid_t, AppWind
     std::vector<Window> result;
     for (const auto& [pid, windowID] : onScreenWindowList()) {
         if (result.size() >= limit) break;
-        for (const auto& [id, w] : appWindows(pid, byApp)) {
-            if (id == windowID) { result.push_back(w); break; }
+        for (const Window& w : appWindows(pid, byApp)) {
+            if (w.number == windowID) { result.push_back(w); break; }
         }
     }
     return result;
@@ -536,9 +538,9 @@ std::vector<Window> windowsFrontToBack(size_t limit) {
     // Then the ones that aren't on screen: minimized, or their app is hidden.
     for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
         if (result.size() >= limit) break;
-        for (const auto& entry : appWindows(app.processIdentifier, byApp)) {
+        for (const Window& w : appWindows(app.processIdentifier, byApp)) {
             if (result.size() >= limit) return result;
-            if (std::find(result.begin(), result.end(), entry.second) == result.end()) result.push_back(entry.second);
+            if (std::find(result.begin(), result.end(), w) == result.end()) result.push_back(w);
         }
     }
     return result;

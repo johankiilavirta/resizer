@@ -2,6 +2,7 @@
 #import "WindowCarousel.h"
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <algorithm>
 #include <vector>
 
 static const size_t kMaxWindows = 60;
@@ -114,10 +115,9 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     std::vector<Window> windows = windowsFrontToBack(kMaxWindows);
     if (_current) {
         // The current window goes first, so its app is the one in the middle.
-        for (auto it = windows.begin(); it != windows.end(); ++it) {
-            if (*it == _current) { windows.erase(it); break; }
-        }
-        windows.insert(windows.begin(), _current);
+        auto it = std::find(windows.begin(), windows.end(), _current);
+        if (it != windows.end()) std::rotate(windows.begin(), it, it + 1);  // keeps its number
+        else windows.insert(windows.begin(), _current);
     }
 
     // Group by app, keeping front-to-back order for both apps and their windows.

@@ -37,6 +37,7 @@ private:
 struct Window {
     AXRef element;
     pid_t pid = 0;
+    CGWindowID number = 0;  // filled in by the window lists, so windowNumber needn't ask again
 
     explicit operator bool() const { return (bool)element && pid > 0; }
     bool operator==(const Window& o) const { return element == o.element; }
