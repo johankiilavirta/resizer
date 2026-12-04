@@ -75,16 +75,15 @@ NSString *captureSnapshotJSON() {
         NSRunningApplication *app = runningApp(w.pid);
         WindowInfo info;
         if (!getWindowInfo(w, info)) continue;
-        CGRect frame = info.frame;
-        bool covered = fullyCovered(frame, inFront, screens);
-        inFront.push_back(frame);
+        bool covered = fullyCovered(info.frame, inFront, screens);
+        inFront.push_back(info.frame);
         if (!app.bundleIdentifier || covered) continue;
-        DisplayInfo display = displayForWindowFrame(frame);
+        DisplayInfo display = displayForWindowFrame(info.frame);
         [windows addObject:@{
             @"app": app.bundleIdentifier,
             @"appName": app.localizedName ?: app.bundleIdentifier,
             @"title": nsString(info.title),
-            @"frame": rectJSON(frame),
+            @"frame": rectJSON(info.frame),
             @"display": nsString(display.uuid),
             @"displayFrame": rectJSON(display.visibleFrame),
         }];
@@ -100,11 +99,9 @@ Snapshot parseSnapshot(id windows) {
     for (NSDictionary *json in windows) {
         if (![json isKindOfClass:[NSDictionary class]]) continue;
         SnapshotWindow s;
-        NSString *app = json[@"app"], *title = json[@"title"], *display = json[@"display"];
-        if (![app isKindOfClass:[NSString class]] || !parseRect(json[@"frame"], s.frame)) continue;
-        s.bundleID = app.UTF8String;
-        if ([title isKindOfClass:[NSString class]]) s.title = title.UTF8String;
-        if ([display isKindOfClass:[NSString class]]) s.display = display.UTF8String;
+        auto string = [&](NSString *key) -> std::string { id v = json[key]; return [v isKindOfClass:[NSString class]] ? [v UTF8String] : ""; };
+        s.bundleID = string(@"app"), s.title = string(@"title"), s.display = string(@"display");
+        if (s.bundleID.empty() || !parseRect(json[@"frame"], s.frame)) continue;
         if (!parseRect(json[@"displayFrame"], s.displayFrame)) s.displayFrame = CGRectNull;
         result.push_back(s);
     }
@@ -182,30 +179,21 @@ std::vector<WindowState> snapshotTargets(const Snapshot& snapshot) {
     }
 
     // Match each saved window to one of its app's windows, most certain first:
-    // the same title, then a similar title, then the next one in stacking order.
+    // the same title, then a similar title (at least half the words in common),
+    // then the next one in stacking order. Ties go to the front-most.
     std::vector<Window> match(snapshot.size());
-    auto take = [&](size_t i, Candidate& c) { match[i] = c.window; c.used = true; };
-
-    for (size_t i = 0; i < snapshot.size(); i++) {
-        if (snapshot[i].title.empty()) continue;
-        for (auto& c : byApp[snapshot[i].bundleID]) {
-            if (!c.used && c.title == snapshot[i].title) { take(i, c); break; }
-        }
-    }
-    for (size_t i = 0; i < snapshot.size(); i++) {
-        if (match[i]) continue;
-        Candidate *best = nullptr;
-        double bestScore = 0.5;  // at least half the words in common
-        for (auto& c : byApp[snapshot[i].bundleID]) {
-            double score = c.used ? 0 : titleSimilarity(c.title, snapshot[i].title);
-            if (score >= bestScore) { best = &c; bestScore = score; }
-        }
-        if (best) take(i, *best);
-    }
-    for (size_t i = 0; i < snapshot.size(); i++) {
-        if (match[i]) continue;
-        for (auto& c : byApp[snapshot[i].bundleID]) {
-            if (!c.used) { take(i, c); break; }
+    const double minimum[3] = {1, 0.5, 0};
+    for (int pass = 0; pass < 3; pass++) {
+        for (size_t i = 0; i < snapshot.size(); i++) {
+            Candidate *best = nullptr;
+            double bestScore = 0;
+            for (auto& c : byApp[snapshot[i].bundleID]) {
+                if (match[i] || c.used) continue;
+                const std::string& title = snapshot[i].title;
+                double score = pass == 0 ? (!title.empty() && c.title == title) : pass == 1 ? titleSimilarity(c.title, title) : 1;
+                if (score >= minimum[pass] && (!best || score > bestScore)) best = &c, bestScore = score;
+            }
+            if (best) match[i] = best->window, best->used = true;
         }
     }
 

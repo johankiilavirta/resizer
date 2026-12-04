@@ -62,26 +62,18 @@ struct KeybindingSettingsView: View {
 
     private var footerView: some View {
         HStack {
-            Button(action: {
-                showingResetConfirmation = true
-            }) {
-                Label("Reset", systemImage: "arrow.counterclockwise")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-
+            footerButton("Reset", "arrow.counterclockwise") { showingResetConfirmation = true }
             Spacer()
-
-            Button(action: { NSApp.terminate(nil) }) {
-                Label("Quit", systemImage: "power")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            footerButton("Quit", "power") { NSApp.terminate(nil) }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+
+    private func footerButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: icon).font(.system(size: 12, weight: .medium)) }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
     }
 }
 

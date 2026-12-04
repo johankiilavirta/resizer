@@ -217,11 +217,7 @@ final class KeyCaptureNSView: NSView {
     }
 
     private static func names(of flags: NSEvent.ModifierFlags) -> [String] {
-        var modifiers: [String] = []
-        if flags.contains(.control) { modifiers.append("control") }
-        if flags.contains(.option) { modifiers.append("option") }
-        if flags.contains(.command) { modifiers.append("command") }
-        if flags.contains(.shift) { modifiers.append("shift") }
-        return modifiers
+        [(NSEvent.ModifierFlags.control, "control"), (.option, "option"), (.command, "command"), (.shift, "shift")]
+            .compactMap { flags.contains($0.0) ? $0.1 : nil }
     }
 }
