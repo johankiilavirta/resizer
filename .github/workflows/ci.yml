@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build & Test
+    runs-on: macos-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: make test
+
+      - name: Build universal app bundle
+        env:
+          SIGNING_IDENTITY: "-"
+        run: make build
+
+      - name: Smoke-test preview helper
+        run: ./WindowResizer.app/Contents/MacOS/WindowResizer --previews
