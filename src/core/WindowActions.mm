@@ -153,19 +153,18 @@ static void split(bool stacked) {
     Placement firstHalf = stacked ? Placement::Top : Placement::Left;
     Placement secondHalf = stacked ? Placement::Bottom : Placement::Right;
 
-    Window first = a;
-    Window second = b;
     CGRect fa, fb;
-    if (!isAppHidden(b.pid) && windowIsPlaced(a, firstHalf) && windowIsPlaced(b, secondHalf)) {
-        first = b;
-        second = a;
-    } else if (!isAppHidden(b.pid) && windowIsPlaced(b, firstHalf) && windowIsPlaced(a, secondHalf)) {
-        // Already split the opposite way; keeping first=a, second=b swaps them.
-    } else if (getWindowFrame(a, fa) && getWindowFrame(b, fb) &&
-               (stacked ? CGRectGetMidY(fa) > CGRectGetMidY(fb) : CGRectGetMidX(fa) > CGRectGetMidX(fb))) {
-        first = b;
-        second = a;
+    bool alreadySplitAB = !isAppHidden(b.pid) && windowIsPlaced(a, firstHalf) && windowIsPlaced(b, secondHalf);
+    bool alreadySplitBA = !isAppHidden(b.pid) && windowIsPlaced(b, firstHalf) && windowIsPlaced(a, secondHalf);
+    bool bIsFirst = false;
+    if (alreadySplitAB) {
+        bIsFirst = true;
+    } else if (!alreadySplitBA && getWindowFrame(a, fa) && getWindowFrame(b, fb)) {
+        bIsFirst = stacked ? CGRectGetMidY(fa) > CGRectGetMidY(fb) : CGRectGetMidX(fa) > CGRectGetMidX(fb);
     }
+
+    Window first = bIsFirst ? b : a;
+    Window second = bIsFirst ? a : b;
 
     pushUndo({first, second});
     unhideApp(b.pid);

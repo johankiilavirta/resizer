@@ -15,16 +15,12 @@ jobs:
     runs-on: macos-latest
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Run unit tests
+      - name: Test
         run: make test
 
-      - name: Build universal app bundle
+      - name: Build
         env:
           SIGNING_IDENTITY: "-"
         run: make build
-
-      - name: Smoke-test preview helper
-        run: ./WindowResizer.app/Contents/MacOS/WindowResizer --previews

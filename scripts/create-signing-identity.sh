@@ -1,6 +1,4 @@
 #!/bin/bash
-# Creates a self-signed code signing certificate in the login keychain so
-# macOS keeps the Accessibility permission across rebuilds.
 set -euo pipefail
 
 NAME="WindowResizer Local Signing"

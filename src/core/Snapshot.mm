@@ -147,17 +147,18 @@ double titleSimilarity(const std::string& a, const std::string& b) {
     return (double)common / (double)(wa.size() + wb.size() - common);
 }
 
-// Three-pass match: exact title, >=50% Jaccard word overlap, then front-to-back fallback.
 std::vector<int> matchSnapshotWindows(const Snapshot& snapshot,
                                       const std::map<std::string, std::vector<std::string>>& openTitlesByApp) {
+    enum MatchPass { ExactTitle, SimilarTitle, StackingOrder };
+    constexpr double kMinScore[3] = {1.0, 0.5, 0.0};
+
     std::map<std::string, std::vector<bool>> used;
     for (const auto& [bundleID, titles] : openTitlesByApp) {
         used[bundleID] = std::vector<bool>(titles.size(), false);
     }
 
     std::vector<int> matched(snapshot.size(), -1);
-    const double minimum[3] = {1.0, 0.5, 0.0};
-    for (int pass = 0; pass < 3; pass++) {
+    for (MatchPass pass : {ExactTitle, SimilarTitle, StackingOrder}) {
         for (size_t i = 0; i < snapshot.size(); i++) {
             if (matched[i] >= 0) continue;
             auto it = openTitlesByApp.find(snapshot[i].bundleID);
@@ -172,12 +173,12 @@ std::vector<int> matchSnapshotWindows(const Snapshot& snapshot,
                 if (appUsed[j]) continue;
                 const std::string& savedTitle = snapshot[i].title;
                 double score = 1.0;
-                if (pass == 0) {
+                if (pass == ExactTitle) {
                     score = (!savedTitle.empty() && titles[j] == savedTitle) ? 1.0 : 0.0;
-                } else if (pass == 1) {
+                } else if (pass == SimilarTitle) {
                     score = titleSimilarity(titles[j], savedTitle);
                 }
-                if (score >= minimum[pass] && (bestIndex < 0 || score > bestScore)) {
+                if (score >= kMinScore[pass] && (bestIndex < 0 || score > bestScore)) {
                     bestIndex = (int)j;
                     bestScore = score;
                 }

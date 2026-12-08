@@ -10,14 +10,14 @@
 static int g_passed = 0;
 static int g_failed = 0;
 
-#define EXPECT(cond)                                                                      \
-    do {                                                                                  \
-        if (cond) {                                                                       \
-            g_passed++;                                                                   \
-        } else {                                                                          \
-            g_failed++;                                                                   \
-            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);               \
-        }                                                                                 \
+#define EXPECT(cond)                                                        \
+    do {                                                                    \
+        if (cond) {                                                         \
+            g_passed++;                                                     \
+        } else {                                                            \
+            g_failed++;                                                     \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                                   \
     } while (0)
 
 static bool rectNear(CGRect a, CGRect b, CGFloat eps = 0.01) {
@@ -33,7 +33,6 @@ static void testFlipY() {
     EXPECT(rectNear(ax, CGRectMake(100, 480, 600, 400)));
     EXPECT(rectNear(flipY(ax, 1080), cocoa));
 
-    // Secondary monitor positioned above primary (negative AX y).
     CGRect upperAX = CGRectMake(0, -900, 1440, 875);
     EXPECT(rectNear(flipY(flipY(upperAX, 1080), 1080), upperAX));
 }
@@ -45,7 +44,6 @@ static void testPlacementFrames() {
     EXPECT(rectNear(left, CGRectMake(0, 25, 720, 875)));
     EXPECT(rectNear(right, CGRectMake(720, 25, 720, 875)));
 
-    // Odd height tiles cleanly with no gap or overlap.
     CGRect top = placementFrame(visible, Placement::Top);
     CGRect bottom = placementFrame(visible, Placement::Bottom);
     EXPECT(rectNear(top, CGRectMake(0, 25, 1440, 437)));
@@ -69,16 +67,9 @@ static void testPlacementDetection() {
     EXPECT(isFramePlaced(CGRectMake(0, 25, 1440, 437), visible, Placement::Top));
     EXPECT(isFramePlaced(CGRectMake(0, 462, 1440, 438), visible, Placement::Bottom));
 
-    // Terminal-style grid slack (<= 24 px from screen border).
     EXPECT(isFramePlaced(CGRectMake(0, 25, 710, 860), visible, Placement::Left));
-
-    // Window with minimum width slightly protruding past screen midpoint still matches left half.
     EXPECT(isFramePlaced(CGRectMake(0, 25, 820, 875), visible, Placement::Left));
-
-    // Mostly on the right half does not match left.
     EXPECT(!isFramePlaced(CGRectMake(600, 25, 840, 875), visible, Placement::Left));
-
-    // Off-screen or empty frame never matches.
     EXPECT(!isFramePlaced(CGRectMake(2000, 25, 720, 875), visible, Placement::Left));
     EXPECT(!isFramePlaced(CGRectMake(0, 25, 0, 875), visible, Placement::Left));
     EXPECT(!isFramePlaced(CGRectMake(0, 25, 720, 875), CGRectZero, Placement::Left));
@@ -99,12 +90,8 @@ static void testOcclusion() {
     EXPECT(!isFrameCovered(full, {left}, screens));
     EXPECT(isFrameCovered(full, {left, right}, screens));
     EXPECT(isFrameCovered(CGRectMake(2000, 25, 500, 500), {}, screens));
+    EXPECT(isFrameCovered(full, {CGRectMake(2, 25, 1438, 875)}, screens));
 
-    // Sliver narrower than 4 px is treated as covered.
-    CGRect almostFull = CGRectMake(2, 25, 1438, 875);
-    EXPECT(isFrameCovered(full, {almostFull}, screens));
-
-    // Center cutout produces 4 visible pieces.
     auto pieces = subtractRect({CGRectMake(0, 0, 100, 100)}, CGRectMake(25, 25, 50, 50));
     EXPECT(pieces.size() == 4);
 }
@@ -112,20 +99,14 @@ static void testOcclusion() {
 static void testSnapshotDisplayMapping() {
     DisplayInfo laptop{"laptop", CGRectMake(0, 25, 1440, 875)};
     DisplayInfo external{"external", CGRectMake(1440, 0, 2560, 1440)};
-
     SnapshotWindow s{"com.test.app", "Doc", CGRectMake(1440, 0, 1280, 1440), "external", external.visibleFrame};
 
-    // Unchanged display keeps exact saved frame.
     EXPECT(rectNear(snapshotTargetFrame(s, {laptop, external}), s.frame));
 
-    // Resized display scales proportionally.
     DisplayInfo smallerExternal{"external", CGRectMake(1440, 0, 1920, 1080)};
     EXPECT(rectNear(snapshotTargetFrame(s, {laptop, smallerExternal}), CGRectMake(1440, 0, 960, 1080)));
-
-    // Disconnected display falls back proportionally to main display.
     EXPECT(rectNear(snapshotTargetFrame(s, {laptop}), CGRectMake(0, 25, 720, 875)));
 
-    // Missing displayFrame falls back to raw saved frame.
     SnapshotWindow noDisplayFrame = s;
     noDisplayFrame.displayFrame = CGRectNull;
     EXPECT(rectNear(snapshotTargetFrame(noDisplayFrame, {laptop}), s.frame));
@@ -149,12 +130,11 @@ static void testSnapshotMatching() {
 
     auto matched = matchSnapshotWindows(snap, open);
     EXPECT(matched.size() == 4);
-    EXPECT(matched[0] == 2);   // Exact title match wins over stacking order.
-    EXPECT(matched[1] == 0);   // >= 0.5 Jaccard similarity matches "resizer — git diff".
-    EXPECT(matched[2] == 1);   // Remaining window matched by fallback pass.
-    EXPECT(matched[3] == -1);  // Closed app stays unmatched.
+    EXPECT(matched[0] == 2);
+    EXPECT(matched[1] == 0);
+    EXPECT(matched[2] == 1);
+    EXPECT(matched[3] == -1);
 
-    // Ties in similarity go to the frontmost open window.
     Snapshot tieSnap = {
         {"com.term", "foo bar", CGRectZero, "", CGRectNull},
         {"com.term", "foo baz", CGRectZero, "", CGRectNull},
@@ -204,7 +184,6 @@ static void testConfigAndModifiers() {
     EXPECT(modifiersMatch(leftShift, eitherShift));
     EXPECT(modifiersMatch(rightShift, eitherShift));
 
-    // Defaults on nil and malformed JSON.
     AppConfig defaults = parseAppConfigJSON(nil);
     EXPECT(defaults.pickerEnabled);
     EXPECT(defaults.keybindings[Action::ResizeLeft].keycode == kVK_LeftArrow);
@@ -213,7 +192,6 @@ static void testConfigAndModifiers() {
     AppConfig bad = parseAppConfigJSON([@"{not json" dataUsingEncoding:NSUTF8StringEncoding]);
     EXPECT(bad.keybindings[Action::HideAll].keycode == kVK_ANSI_Z);
 
-    // Custom config overrides.
     NSString *json = @"{"
         "\"windowPicker\": {\"enabled\": false, \"modifiers\": [\"control\", \"shift\"]},"
         "\"keybindings\": {"

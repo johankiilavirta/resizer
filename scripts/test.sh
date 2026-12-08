@@ -19,18 +19,9 @@ clang++ -std=c++17 -fobjc-arc -Wall -Wextra \
 
 "$TEST_DIR/CoreTests"
 
-cat > "$TEST_DIR/service_stub.c" <<'EOF'
-#include <stddef.h>
-char *WindowResizerServiceCaptureSnapshot(void) { return NULL; }
-EOF
-
-clang -Wall -Wextra -arch "$ARCH" -mmacosx-version-min="$MIN_MACOS" -isysroot "$SDK" \
-    -c "$TEST_DIR/service_stub.c" -o "$TEST_DIR/service_stub.o"
-
 swiftc -target "$ARCH-apple-macos$MIN_MACOS" -sdk "$SDK" \
-    -import-objc-header src/core/WindowResizerService.h \
     -module-cache-path "$TEST_DIR/module-cache" \
-    tests/AppTests.swift src/app/KeybindingConfig.swift "$TEST_DIR/service_stub.o" \
+    tests/AppTests.swift src/app/KeybindingConfig.swift \
     -framework Foundation -framework AppKit -framework Carbon \
     -o "$TEST_DIR/AppTests"
 
