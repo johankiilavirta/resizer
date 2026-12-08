@@ -1,5 +1,4 @@
-#ifndef SNAPSHOT_H
-#define SNAPSHOT_H
+#pragma once
 
 #import <Foundation/Foundation.h>
 #include <map>
@@ -27,5 +26,3 @@ std::vector<int> matchSnapshotWindows(const Snapshot& snapshot,
 NSString *captureSnapshotJSON();
 Snapshot parseSnapshot(id windows);
 std::vector<WindowState> snapshotTargets(const Snapshot& snapshot);
-
-#endif

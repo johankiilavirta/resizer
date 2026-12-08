@@ -1,5 +1,4 @@
-#ifndef CONFIG_H
-#define CONFIG_H
+#pragma once
 
 #import <Foundation/Foundation.h>
 #include <ApplicationServices/ApplicationServices.h>
@@ -7,9 +6,8 @@
 #include <map>
 #include "Snapshot.h"
 
-enum class Action {
-    None,
-    ResizeLeft,
+enum class Action : uint32_t {
+    ResizeLeft = 1,
     ResizeRight,
     SplitSideBySide,
     SplitStacked,
@@ -49,5 +47,3 @@ AppConfig parseAppConfigJSON(NSData *data);
 
 AppConfig loadAppConfig();
 void startConfigWatcher(void (^onChange)(void));
-
-#endif

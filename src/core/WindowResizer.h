@@ -1,5 +1,4 @@
-#ifndef WINDOW_RESIZER_H
-#define WINDOW_RESIZER_H
+#pragma once
 
 #include <ApplicationServices/ApplicationServices.h>
 #include <dispatch/dispatch.h>
@@ -107,5 +106,3 @@ std::vector<Window> windowsFrontToBack(size_t limit);
 std::vector<Window> windowsOfApp(pid_t pid);
 std::vector<Window> onScreenWindowsFrontToBack(size_t limit);
 std::vector<CGWindowID> onScreenWindowIDs();
-
-#endif

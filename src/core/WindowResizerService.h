@@ -1,5 +1,4 @@
-#ifndef WINDOW_RESIZER_SERVICE_H
-#define WINDOW_RESIZER_SERVICE_H
+#pragma once
 
 #include <stdbool.h>
 
@@ -14,6 +13,4 @@ void WindowResizerRunPreviewHelper(int argc, const char *const *argv);
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

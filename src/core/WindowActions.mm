@@ -64,6 +64,10 @@ static void observeApp(pid_t pid) {
     AXObserverRef observer = nullptr;
     if (AXObserverCreate(pid, focusedWindowChanged, &observer) != kAXErrorSuccess) return;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) {
+        CFRelease(observer);
+        return;
+    }
     AXError err = AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification, nullptr);
     CFRelease(app);
     if (err != kAXErrorSuccess) {
@@ -282,7 +286,6 @@ void runAction(Action action, const Snapshot& snapshot) {
         case Action::Undo: moveInHistory(g_undo, g_redo); break;
         case Action::Redo: moveInHistory(g_redo, g_undo); break;
         case Action::RestoreSnapshot: restoreSnapshot(snapshot); break;
-        case Action::None: break;
     }
 }
 

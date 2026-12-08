@@ -248,9 +248,10 @@ void WindowResizerServiceStart(void) {
     if (started) return;
     started = true;
 
-    AXUIElementRef systemWide = AXUIElementCreateSystemWide();
-    AXUIElementSetMessagingTimeout(systemWide, 1.0);
-    CFRelease(systemWide);
+    if (AXUIElementRef systemWide = AXUIElementCreateSystemWide()) {
+        AXUIElementSetMessagingTimeout(systemWide, 1.0);
+        CFRelease(systemWide);
+    }
 
     g_carousel = [[WindowCarousel alloc] init];
     g_carousel.onPick = ^(const std::vector<Window>& windows) { pickWindows(windows); };

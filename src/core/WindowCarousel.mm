@@ -190,6 +190,7 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
     ++_generation;
     [self prunePreviews];
     [self buildPanel];
+    if (!_panel) return;
     [self layoutAnimated:NO];
     [_panel orderFrontRegardless];
     if (self.onVisibilityChange) self.onVisibilityChange(YES);
@@ -352,6 +353,7 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
             break;
         }
     }
+    if (!screen) return;
     NSRect visible = screen.visibleFrame;
 
     NSInteger n = (NSInteger)_apps.size();

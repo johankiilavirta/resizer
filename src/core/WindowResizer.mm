@@ -182,6 +182,7 @@ static std::string displayUUID(NSScreen *screen) {
     if (!uuid) return "";
     CFStringRef string = CFUUIDCreateString(kCFAllocatorDefault, uuid);
     CFRelease(uuid);
+    if (!string) return "";
     std::string result = ((__bridge NSString *)string).UTF8String ?: "";
     CFRelease(string);
     return result;
@@ -225,9 +226,18 @@ bool getWindowInfo(const Window& w, WindowInfo& out) {
 }
 
 bool getWindowFrame(const Window& w, CGRect& out) {
-    WindowInfo info;
-    if (!getWindowInfo(w, info)) return false;
-    out = info.frame;
+    if (!w) return false;
+    NSArray *values = copyAttributes(w.element.get(), @[
+        (__bridge NSString *)kAXPositionAttribute,
+        (__bridge NSString *)kAXSizeAttribute,
+    ]);
+    CGPoint pos;
+    CGSize size;
+    if (!axValue(values[0], (AXValueType)kAXValueCGPointType, &pos) ||
+        !axValue(values[1], (AXValueType)kAXValueCGSizeType, &size)) {
+        return false;
+    }
+    out = CGRectMake(pos.x, pos.y, size.width, size.height);
     return true;
 }
 
@@ -397,7 +407,7 @@ size_t restoreWindowStates(const std::vector<WindowState>& states) {
     return restored;
 }
 
-// Private HIServices SPI mapping an AXUIElement window to its CGWindowID.
+// Private HIServices SPI.
 extern "C" AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *identifier);
 
 Window frontmostWindow() {
