@@ -47,6 +47,11 @@ Ctrl+Cmd+Down   : Hide the current app; if you're in a window from the last
                   split, hide both apps of that split
 Ctrl+Cmd+Up     : UNHIDE: bring back what the last Hide hid, where it was
                   (beeps if those apps aren't hidden anymore)
+Ctrl+Opt+Z      : HIDE ALL: clear the screen by hiding every app with a window
+                  you can see (this Space, all displays), instantly, with no
+                  Dock animation. Finder's windows are minimized instead
+                  (macOS won't keep Finder hidden). Undo or Unhide brings it
+                  all back; so does picking a window in the picker, app by app.
 Ctrl+Cmd+Enter  : Resize to FULLSCREEN (visible area, Dock stays visible)
 Ctrl+Cmd+,      : UNDO (the < key, no Shift); again to go further back (20 steps).
                   Puts windows back as they were: size and place, minimized or
@@ -59,9 +64,16 @@ Ctrl+Opt+Cmd    : Open the window picker (stays open after you let go).
 One card per app, the current window in the middle.
   Left / Right  : move between apps (wraps around; Tab / Shift+Tab work too)
   Up / Down     : flip through that app's windows (shown as a stack)
-  Return        : bring the chosen window forward and focus it, same size and place
+  Space         : mark (or unmark) the chosen window; mark as many as you like,
+                  several of one app too. Marked cards get a yellow border.
+  Return        : bring the chosen window forward and focus it, same size and
+                  place; if any are marked, bring up all the marked ones instead,
+                  in the order you marked them: each lands above the one
+                  before, so the last one marked ends up in front and focused.
+                  One step for Undo / Redo.
   click a card  : same as Return for that app
-  Esc / Ctrl+Opt again / click outside : close it
+  Esc / Ctrl+Opt+Cmd again / click outside : close it (Ctrl+Cmd also closes it;
+                  it doesn't reopen until you let go of the keys)
   Cards show a live preview of each window when WindowResizer has Screen
   Recording permission (asked for once; otherwise a sketch with the app icon).
   Minimized windows and hidden apps can show a cached preview, dimmed.
@@ -122,6 +134,7 @@ Or edit ~/.config/windowresizer/config.json by hand:
     "splitStacked": { "keycode": 27, "modifiers": ["control", "command"] },
     "hide":        { "keycode": 125, "modifiers": ["control", "command"] },
     "unhide":      { "keycode": 126, "modifiers": ["control", "command"] },
+    "hideAll":     { "keycode": 6,   "modifiers": ["control", "option"] },
     "fullscreen":  { "keycode": 36,  "modifiers": ["control", "command"] },
     "undo":        { "keycode": 43,  "modifiers": ["control", "command"] },
     "redo":        { "keycode": 47,  "modifiers": ["control", "command"] }

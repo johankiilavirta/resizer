@@ -11,7 +11,7 @@ static const NSInteger kMaxSlots = 7;        // cards visible at once (odd, so o
 static const CGFloat kSlotWidth = 262;
 static const CGFloat kCardMaxWidth = 216;
 static const CGFloat kCardMaxHeight = 144;
-static const CGFloat kCaptureScale = 2;      // capture at 2x the card size, for Retina
+static const CGFloat kCaptureScale = 2;      // capture at 2x the size on the card, for Retina
 static const uint64_t kPreviewRetention = 5 * NSEC_PER_SEC;
 static const CGFloat kStackOffset = 13;      // how far each window behind peeks out
 static const NSInteger kMaxStackBehind = 2;
@@ -25,8 +25,10 @@ static const CGFloat kMinPanelWidth = 440;
 struct CarouselWindow {
     Window window;  // window.number matches previews
     NSString *title;
-    CGSize size;
+    CGRect frame;   // Accessibility coordinates
+    CGRect screen;  // visible area of the display it's on, same coordinates
     bool minimized;
+    int mark = 0;   // 1, 2, ... in the order they were marked; 0 = not marked
 };
 
 struct CarouselApp {
@@ -80,12 +82,40 @@ static NSTextField *label(NSString *text, NSFont *font, NSColor *color) {
     return l;
 }
 
-static CGSize fittedCardSize(CGSize window, CGFloat scale) {
-    CGFloat aspect = (window.width > 0 && window.height > 0) ? window.width / window.height : 1.6;
+// A card is a little picture of the window's screen (its visible area, without
+// menu bar and Dock), with the window drawn where it sits on it: two windows
+// of one app side by side are then told apart by where they are.
+static CGSize fittedCardSize(CGSize screen, CGFloat scale) {
+    CGFloat aspect = (screen.width > 0 && screen.height > 0) ? screen.width / screen.height : 1.6;
     aspect = MAX(0.6, MIN(aspect, 3.0));
     CGFloat w = kCardMaxWidth, h = w / aspect;
     if (h > kCardMaxHeight) { h = kCardMaxHeight; w = h * aspect; }
     return CGSizeMake(round(w * scale), round(h * scale));
+}
+
+// Where the window goes on a card of this size, in the card's (bottom-left
+// origin) coordinates. It may reach past the edges; the card clips it.
+static NSRect windowRectOnCard(const CarouselWindow& w, NSSize card) {
+    CGRect s = w.screen;
+    if (s.size.width <= 0 || s.size.height <= 0 || w.frame.size.width <= 0 || w.frame.size.height <= 0)
+        return NSMakeRect(0, 0, card.width, card.height);  // don't know where: the whole card
+    CGFloat sx = card.width / s.size.width, sy = card.height / s.size.height;
+    CGFloat width = MAX(round(w.frame.size.width * sx), 8), height = MAX(round(w.frame.size.height * sy), 6);
+    CGFloat top = round((w.frame.origin.y - s.origin.y) * sy);
+    return NSMakeRect(round((w.frame.origin.x - s.origin.x) * sx), card.height - top - height, width, height);
+}
+
+// The window as it sits on a card of this size: its capture, or a plain
+// rectangle until there is one.
+static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview) {
+    NSView *v = layerView(windowRectOnCard(w, card), [NSColor colorWithWhite:0.36 alpha:1],
+                          [NSColor colorWithWhite:1 alpha:0.28], 1, 3);
+    v.layer.masksToBounds = YES;
+    if (preview) {
+        v.layer.contents = preview;
+        v.layer.contentsGravity = kCAGravityResizeAspectFill;
+    }
+    return v;
 }
 
 // ===============================
@@ -96,6 +126,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     std::vector<CarouselApp> _apps;
     Window _current;
     NSInteger _selectedApp;
+    int _marks;  // how many windows are marked
     NSInteger _slots;
     CGFloat _panelWidth;
     NSMutableDictionary<NSNumber *, NSImage *> *_previews;
@@ -111,6 +142,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 - (size_t)refresh {
     _apps.clear();
     _selectedApp = 0;
+    _marks = 0;
     _current = frontmostWindow();
 
     std::vector<Window> windows = windowsFrontToBack(kMaxWindows);
@@ -142,7 +174,8 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
         WindowInfo info{CGRectZero, false, ""};
         getWindowInfo(w, info);
         cw.title = [NSString stringWithUTF8String:info.title.c_str()] ?: @"";
-        cw.size = info.frame.size;
+        cw.frame = info.frame;
+        cw.screen = displayForWindowFrame(info.frame).visibleFrame;
         cw.minimized = info.minimized;
         app->windows.push_back(cw);
     }
@@ -182,8 +215,9 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     NSMutableArray *args = [NSMutableArray arrayWithObject:@"--previews"];
     for (const auto& a : _apps) {
         for (const auto& w : a.windows) {
-            CGSize size = fittedCardSize(w.size, kCaptureScale);
-            if (w.window.number) [args addObject:[NSString stringWithFormat:@"%u:%.0f:%.0f", w.window.number, size.width, size.height]];
+            NSSize size = windowRectOnCard(w, fittedCardSize(w.screen.size, 1)).size;
+            if (w.window.number) [args addObject:[NSString stringWithFormat:@"%u:%.0f:%.0f", w.window.number,
+                                                  size.width * kCaptureScale, size.height * kCaptureScale]];
         }
     }
     NSTask *task = [[NSTask alloc] init];
@@ -263,13 +297,34 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     [self rebuildGroup:_selectedApp];
 }
 
+- (void)toggleMark {
+    if (!self.isVisible || _apps.empty()) return;
+    CarouselApp& app = _apps[_selectedApp];
+    CarouselWindow& w = app.windows[app.selected];
+    if (w.mark) {
+        // Close the gap, so the marks stay 1 ... n.
+        for (auto& a : _apps)
+            for (auto& other : a.windows) if (other.mark > w.mark) other.mark--;
+        w.mark = 0;
+        _marks--;
+    } else {
+        w.mark = ++_marks;
+    }
+    [self rebuildGroup:_selectedApp];
+}
+
 - (void)confirm {
     if (!self.isVisible || _apps.empty()) return;
-    const CarouselApp& app = _apps[_selectedApp];
-    Window w = app.windows[app.selected].window;
+    std::vector<Window> windows(_marks);
+    for (const auto& a : _apps)
+        for (const auto& w : a.windows) if (w.mark) windows[w.mark - 1] = w.window;
+    if (windows.empty()) {
+        const CarouselApp& app = _apps[_selectedApp];
+        windows.push_back(app.windows[app.selected].window);
+    }
     [self hide];
-    if (w == _current) return;  // already in front
-    if (self.onPick) self.onPick(w);
+    if (windows.size() == 1 && windows[0] == _current) return;  // already in front
+    if (self.onPick) self.onPick(windows);
 }
 
 // ---- Panel and layout ----
@@ -383,7 +438,7 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
 
     bool selected = index == _selectedApp;
     const CarouselWindow& front = app.windows[app.selected];
-    CGSize size = fittedCardSize(front.size, selected ? 1.0 : kUnselectedScale);
+    CGSize size = fittedCardSize(front.screen.size, selected ? 1.0 : kUnselectedScale);
     NSInteger behind = MIN((NSInteger)app.windows.size() - 1, kMaxStackBehind);
 
     // Stack: the next windows (in Down order) peek out up and to the left of
@@ -394,15 +449,12 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
     for (NSInteger k = behind; k >= 1; k--) {
         const CarouselWindow& w = app.windows[(app.selected + k) % count];
         NSRect r = NSMakeRect(frontX - k * kStackOffset, frontY + k * kStackOffset, size.width, size.height);
-        NSView *back = layerView(r, [NSColor colorWithWhite:0.42 - 0.07 * k alpha:1],
-                                 [NSColor colorWithWhite:1 alpha:0.45 - 0.1 * k], 1, 8);
+        NSView *back = layerView(r, [NSColor colorWithWhite:0.20 - 0.03 * k alpha:1],
+                                 w.mark ? NSColor.systemYellowColor : [NSColor colorWithWhite:1 alpha:0.45 - 0.1 * k],
+                                 w.mark ? 2 : 1, 8);
         back.layer.masksToBounds = YES;
-        NSImage *preview = _previews[@(w.window.number)];
-        if (preview) {
-            back.layer.contents = preview;
-            back.layer.contentsGravity = kCAGravityResizeAspectFill;
-            [back addSubview:layerView(back.bounds, [NSColor colorWithWhite:0 alpha:0.25 + 0.15 * k], NSColor.clearColor, 0, 0)];
-        }
+        [back addSubview:windowView(w, back.bounds.size, _previews[@(w.window.number)])];
+        [back addSubview:layerView(back.bounds, [NSColor colorWithWhite:0 alpha:0.25 + 0.15 * k], NSColor.clearColor, 0, 0)];
         [group addSubview:back];
     }
 
@@ -416,10 +468,12 @@ static CGSize fittedCardSize(CGSize window, CGFloat scale) {
         [group addSubview:shadow];
     }
 
-    NSColor *border = selected ? NSColor.controlAccentColor : [NSColor colorWithWhite:1 alpha:0.18];
+    // Marked: a yellow border, in place of the selection's.
+    NSColor *border = front.mark ? NSColor.systemYellowColor
+                    : selected ? NSColor.controlAccentColor : [NSColor colorWithWhite:1 alpha:0.18];
     NSView *card = layerView(NSMakeRect(frontX, frontY, size.width, size.height),
-                             [NSColor colorWithWhite:selected ? 0.30 : 0.24 alpha:0.95],
-                             border, selected ? 2.5 : 1, 8);
+                             [NSColor colorWithWhite:selected ? 0.19 : 0.15 alpha:1],
+                             border, front.mark ? 3 : selected ? 2.5 : 1, 8);
     [group addSubview:card];
     [self fillCard:card preview:_previews[@(front.window.number)] app:app window:front selected:selected];
 
@@ -446,28 +500,28 @@ static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
     return status;
 }
 
-// The captured window, or without one an empty card with the app name in the
-// middle; the app icon top left and the status pill top right either way.
+// The window on its screen: its capture, or without one a plain rectangle with
+// the app name in it. The app icon top left and the status pill top right.
 - (void)fillCard:(NSView *)card preview:(NSImage *)preview app:(const CarouselApp&)app
           window:(const CarouselWindow&)w selected:(bool)selected {
     CGFloat width = card.frame.size.width, height = card.frame.size.height;
     bool stale = app.hidden || w.minimized;
-    if (preview) {
-        card.layer.contents = preview;
-        card.layer.contentsGravity = kCAGravityResizeAspectFill;
-        card.layer.masksToBounds = YES;
-        card.layer.backgroundColor = NSColor.blackColor.CGColor;
-        // An older capture: dim it a little.
-        if (stale) [card addSubview:layerView(card.bounds, [NSColor colorWithWhite:0 alpha:0.3], NSColor.clearColor, 0, 0)];
-    } else {
-        NSTextField *name = label(app.name, [NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+    card.layer.masksToBounds = YES;  // the window may reach past the screen's edges
+    NSView *window = windowView(w, card.frame.size, preview);
+    [card addSubview:window];
+    if (!preview) {
+        NSTextField *name = label(app.name, [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
                                   stale ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor);
         name.alignment = NSTextAlignmentCenter;
         name.lineBreakMode = NSLineBreakByTruncatingTail;
         [name sizeToFit];
+        NSRect shown = NSIntersectionRect(window.frame, card.bounds);  // centred on the part on screen
         CGFloat h = name.frame.size.height;
-        name.frame = NSMakeRect(10, round((height - h) / 2) - 4, width - 20, h);
+        name.frame = NSMakeRect(NSMinX(shown) + 4, round(NSMidY(shown) - h / 2), MAX(NSWidth(shown) - 8, 0), h);
         [card addSubview:name];
+    } else if (stale) {
+        // An older capture: dim it a little.
+        [window addSubview:layerView(window.bounds, [NSColor colorWithWhite:0 alpha:0.3], NSColor.clearColor, 0, 0)];
     }
 
     CGFloat iconSize = selected ? 26 : 22;
@@ -503,6 +557,9 @@ static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
 __attribute__((constructor)) static void previewHelper() {
     if (*_NSGetArgc() < 2 || strcmp((*_NSGetArgv())[1], "--previews") != 0) return;
     if (@available(macOS 14.0, *)) {
+        // Connects to the window server, which main would have done: without it
+        // SCContentFilter aborts (CGS_REQUIRE_INIT).
+        [NSApplication sharedApplication];
         NSMutableDictionary<NSNumber *, NSValue *> *wanted = [NSMutableDictionary dictionary];
         for (int i = 2; i < *_NSGetArgc(); i++) {
             unsigned number = 0;

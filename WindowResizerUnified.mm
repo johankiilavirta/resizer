@@ -35,7 +35,7 @@ static os_log_t serviceLog() {
 // ===============================
 // Actions & keybindings
 // ===============================
-enum class Action { None, ResizeLeft, ResizeRight, SplitSideBySide, SplitStacked, Hide, Unhide, Fullscreen, Undo, Redo, RestoreSnapshot };
+enum class Action { None, ResizeLeft, ResizeRight, SplitSideBySide, SplitStacked, Hide, Unhide, HideAll, Fullscreen, Undo, Redo, RestoreSnapshot };
 
 struct Keybinding {
     int keycode;  // -1: a modifier chord, run when the modifiers are let go
@@ -68,6 +68,7 @@ static const struct { const char *name; Action action; Keybinding key; } kAction
     {"splitStacked", Action::SplitStacked, {27, kCtrlCmd}},       // -
     {"hide", Action::Hide, {125, kCtrlCmd}},                      // Down arrow
     {"unhide", Action::Unhide, {126, kCtrlCmd}},                  // Up arrow
+    {"hideAll", Action::HideAll, {6, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate}},  // Z
     {"fullscreen", Action::Fullscreen, {36, kCtrlCmd}},           // Return
     {"undo", Action::Undo, {43, kCtrlCmd}},                       // , (the < key, no Shift)
     {"redo", Action::Redo, {47, kCtrlCmd}},                       // . (the > key)
@@ -188,6 +189,7 @@ static const size_t kMaxUndo = 20;
 // Switching to a window saves (for undo) it and up to this many windows that
 // were in front of it.
 static const size_t kMaxPickUndoWindows = 12;
+static const size_t kMaxHideAll = 60;
 
 // One undo/redo step: how the windows an action touched were, and which
 // window you were in.
@@ -395,6 +397,22 @@ static void hide() {
     for (const auto& w : toHide) hideApp(w.pid);
 }
 
+// Clear the screen: hide every app with a window you can see (this Space, all
+// displays). Hiding is instant; minimizing would play the Dock's animation for
+// every window, going and coming back. Finder's windows are minimized instead:
+// with everything else hidden macOS brings Finder forward, which unhides it.
+// Undo, or Unhide, brings it all back.
+static void hideAll() {
+    std::vector<Window> windows = onScreenWindowsFrontToBack(kMaxHideAll);
+    if (windows.empty()) return;
+    g_lastHide = pushUndo(windows);
+    std::set<pid_t> hidden;
+    for (const Window& w : windows) {
+        if (isFinder(w.pid)) minimizeWindow(w);
+        else if (hidden.insert(w.pid).second) hideApp(w.pid);
+    }
+}
+
 // Move one step from `from` to `to`: remember how the windows are now (so
 // the step can be reversed), then put them back as they were. Steps whose
 // windows have all been closed are skipped.
@@ -454,6 +472,7 @@ static void runAction(Action action) {
         case Action::SplitStacked: split(true); break;
         case Action::Hide: hide(); break;
         case Action::Unhide: unhide(); break;
+        case Action::HideAll: hideAll(); break;
         case Action::Undo: moveInHistory(g_undo, g_redo); break;
         case Action::Redo: moveInHistory(g_redo, g_undo); break;
         case Action::RestoreSnapshot: restoreSnapshot(); break;
@@ -465,6 +484,7 @@ static void runAction(Action action) {
 // Window picker
 // ===============================
 static bool g_pickerKeysReleased = false;  // all modifiers let go since the picker opened
+static bool g_pickerClosedByChord = false; // closed with the modifiers, which are still down
 
 // What switching to `target` changes: the window you're in, and `target` and
 // the windows in front of it (which it moves above). If it's minimized, its
@@ -480,10 +500,28 @@ static std::vector<Window> windowsAffectedByPick(const Window& target) {
     return result;  // an empty current window is skipped by captureStep
 }
 
-static void pickWindow(const Window& w) {
-    LOG("Picker: bringing %{public}@ forward", runningApp(w.pid).localizedName);
-    pushUndo(windowsAffectedByPick(w));
-    bringToFront(w);
+// Brings them up in order, each above the one before, so the last ends up in
+// front and focused. One undo step for all of them, and each counts as used,
+// in that order, for switching back.
+static void pickWindows(const std::vector<Window>& targets) {
+    std::vector<Window> affected;
+    for (const Window& t : targets) {
+        std::vector<Window> more = windowsAffectedByPick(t);
+        affected.insert(affected.end(), more.begin(), more.end());
+    }
+    pushUndo(affected);  // which drops the repeats
+    for (size_t i = 0; i < targets.size(); i++) {
+        LOG("Picker: bringing %{public}@ forward", runningApp(targets[i].pid).localizedName);
+        // An app comes to the front a moment after it's asked to: wait until
+        // this window is on top (so the next lands above it), asking again if
+        // something else ended up there.
+        bringToFront(targets[i]);
+        if (!waitUntilOnTop(targets[i])) {
+            focusWindow(targets[i]);
+            waitUntilOnTop(targets[i]);
+        }
+        noteFocusedWindow(targets[i]);
+    }
 }
 
 static bool pickerModifiersHeld(CGEventFlags flags) {
@@ -519,7 +557,7 @@ static OSStatus hotKeyPressed(EventHandlerCallRef, EventRef event, void *) {
     if (id.id <= kDigitHotKey) {
         runAction((Action)id.id);
     } else if (Window target = recentWindow((int)(id.id - kDigitHotKey))) {
-        pickWindow(target);
+        pickWindows({target});
     } else {
         NSBeep();  // no window with that number
     }
@@ -560,8 +598,8 @@ static void registerHotKeys() {
 // ===============================
 static CFMachPortRef g_pickerTap = nullptr;
 
-// Arrows move, Tab/Shift+Tab also move between apps, Return switches, Esc
-// closes. Returns false for keys the carousel doesn't use.
+// Arrows move, Tab/Shift+Tab also move between apps, Space marks, Return
+// switches, Esc closes. Returns false for keys the carousel doesn't use.
 static bool carouselKey(int keycode, CGEventFlags flags, bool autorepeat) {
     switch (keycode) {
         case 123: [g_carousel moveApp:-1]; return true;      // Left
@@ -569,6 +607,9 @@ static bool carouselKey(int keycode, CGEventFlags flags, bool autorepeat) {
         case 126: [g_carousel moveWindow:-1]; return true;   // Up
         case 125: [g_carousel moveWindow:+1]; return true;   // Down
         case 48:  [g_carousel moveApp:(flags & kCGEventFlagMaskShift) ? -1 : +1]; return true;  // Tab
+        case 49:                                             // Space
+            if (!autorepeat) [g_carousel toggleMark];
+            return true;
         case 36: case 76:                                    // Return, keypad Enter
             if (!autorepeat) [g_carousel confirm];
             return true;
@@ -665,7 +706,10 @@ static void modifiersChanged(NSEvent *event) {
     chordModifiersChanged(flags, event.timestamp);
 
     if (!g_carousel.visible) {
-        if (pickerModifiersHeld(flags)) {
+        // Closed with the chord: it stays closed until you let go, or finishing
+        // the chord would open it again.
+        if (mods == 0) g_pickerClosedByChord = false;
+        if (pickerModifiersHeld(flags) && !g_pickerClosedByChord) {
             [g_carousel show];
             g_pickerKeysReleased = false;
         }
@@ -676,9 +720,12 @@ static void modifiersChanged(NSEvent *event) {
         g_pickerKeysReleased = true;
         return;
     }
+    // Once you've let go, the picker's chord again closes it, like Esc; so do
+    // the resize modifiers (often the first part of the chord).
     CGEventFlags closeMods = g_keybindings[Action::ResizeLeft].modifiers;
-    if (g_pickerKeysReleased && closeMods && (mods & closeMods) == closeMods) {
+    if (g_pickerKeysReleased && (pickerModifiersHeld(flags) || (closeMods && (mods & closeMods) == closeMods))) {
         [g_carousel hide];
+        g_pickerClosedByChord = true;
     }
 }
 
@@ -729,7 +776,7 @@ void WindowResizerServiceStart(void) {
     AXUIElementSetMessagingTimeout(systemWide, 1.0);  // an unresponsive app can't stall us for long
     CFRelease(systemWide);
     g_carousel = [[WindowCarousel alloc] init];
-    g_carousel.onPick = ^(const Window& w) { pickWindow(w); };
+    g_carousel.onPick = ^(const std::vector<Window>& windows) { pickWindows(windows); };
     g_carousel.onVisibilityChange = ^(BOOL visible) { pickerVisibilityChanged(visible); };
     loadKeybindings();
     startConfigWatcher();

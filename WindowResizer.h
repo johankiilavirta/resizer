@@ -85,6 +85,7 @@ bool getWindowInfo(const Window& w, WindowInfo& out);
 bool getWindowFrame(const Window& w, CGRect& out);
 bool setWindowFrame(const Window& w, CGRect frame);
 void raiseWindow(const Window& w);
+bool minimizeWindow(const Window& w);  // true if it is minimized now
 // Make the window's app frontmost and the window its main (focused) window.
 // Un-hiding an app does NOT do this by itself.
 void focusWindow(const Window& w);
@@ -126,6 +127,8 @@ bool isWindowMinimized(const Window& w);
 CGWindowID windowNumber(const Window& w);
 // Unhide / unminimize if needed, then focus it. Size and position are kept.
 bool bringToFront(const Window& w);
+// Wait (at most ~250 ms) until it's the top window on screen; false if it isn't.
+bool waitUntilOnTop(const Window& w);
 // Standard windows of regular apps: on-screen ones front to back, then
 // minimized windows and windows of hidden apps. At most `limit`.
 std::vector<Window> windowsFrontToBack(size_t limit);

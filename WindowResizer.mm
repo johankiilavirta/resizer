@@ -187,6 +187,11 @@ bool isWindowMinimized(const Window& w) {
     return w && copyBool(w.element.get(), kAXMinimizedAttribute);
 }
 
+bool minimizeWindow(const Window& w) {
+    return isWindowMinimized(w) ||
+           AXUIElementSetAttributeValue(w.element.get(), kAXMinimizedAttribute, kCFBooleanTrue) == kAXErrorSuccess;
+}
+
 static void unminimize(const Window& w) {
     if (isWindowMinimized(w)) AXUIElementSetAttributeValue(w.element.get(), kAXMinimizedAttribute, kCFBooleanFalse);
 }
@@ -337,11 +342,7 @@ bool getWindowState(const Window& w, WindowState& out) {
 // The window part of restoring: minimized or not, and the frame. Only
 // Accessibility calls, so it can run off the main thread.
 static bool restoreWindowPlacement(const WindowState& s) {
-    if (s.minimized) {
-        return isWindowMinimized(s.window) ||
-               AXUIElementSetAttributeValue(s.window.element.get(), kAXMinimizedAttribute, kCFBooleanTrue) ==
-                   kAXErrorSuccess;
-    }
+    if (s.minimized) return minimizeWindow(s.window);
 
     // Leave windows that are already in place alone (e.g. undoing a window
     // switch only changes which window is in front).
@@ -396,9 +397,36 @@ CGWindowID windowNumber(const Window& w) {
     return id;
 }
 
+// Asks the window server (which, unlike NSRunningApplication, is never behind)
+// until `done`, for at most ~250 ms.
+template <class F> static bool waitFor(F done) {
+    for (int i = 0; i < 50; i++, usleep(5000)) {
+        if (done()) return true;
+    }
+    return done();
+}
+
+bool waitUntilOnTop(const Window& w) {
+    CGWindowID id = windowNumber(w);
+    return id && waitFor([&] {
+        std::vector<CGWindowID> ids = onScreenWindowIDs();
+        return !ids.empty() && ids[0] == id;
+    });
+}
+
 bool bringToFront(const Window& w) {
     if (!isWindowAlive(w)) return false;
-    unhideApp(w.pid);
+    if (isAppHidden(w.pid)) {
+        // Its windows come back a moment later, at their old place in the
+        // stack: raised before that, this one would end up under the windows
+        // in front of it then.
+        unhideApp(w.pid);
+        CGWindowID id = windowNumber(w);
+        if (id && !isWindowMinimized(w)) waitFor([&] {
+            std::vector<CGWindowID> ids = onScreenWindowIDs();
+            return std::find(ids.begin(), ids.end(), id) != ids.end();
+        });
+    }
     unminimize(w);
     focusWindow(w);
     return true;

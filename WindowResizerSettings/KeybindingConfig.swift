@@ -79,7 +79,7 @@ struct Keybinding: Codable, Equatable {
 // MARK: - Action Types
 
 enum KeybindingAction: String, CaseIterable {
-    case resizeLeft, resizeRight, splitSideBySide, splitStacked, hide, unhide, fullscreen, undo, redo
+    case resizeLeft, resizeRight, splitSideBySide, splitStacked, hide, unhide, hideAll, fullscreen, undo, redo
     case windowPicker, restoreSnapshot
 
     // Modifiers alone, no key: the picker opens when they're pressed, the
@@ -99,6 +99,7 @@ enum KeybindingAction: String, CaseIterable {
         case .splitStacked: return ("Split Top / Bottom", "rectangle.split.1x2", kVK_ANSI_Minus, mods)
         case .hide: return ("Hide Window", "eye.slash", kVK_DownArrow, mods)
         case .unhide: return ("Unhide", "eye", kVK_UpArrow, mods)
+        case .hideAll: return ("Hide All", "eye.slash.circle", kVK_ANSI_Z, ["control", "option"])
         case .fullscreen: return ("Fullscreen", "rectangle.fill", kVK_Return, mods)
         case .undo: return ("Undo", "arrow.uturn.backward", kVK_ANSI_Comma, mods)  // the < key
         case .redo: return ("Redo", "arrow.uturn.forward", kVK_ANSI_Period, mods)  // the > key
