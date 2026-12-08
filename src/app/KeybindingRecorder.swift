@@ -2,14 +2,10 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-// MARK: - Keybinding Button (click to record, click again or Esc to cancel)
-
 struct KeybindingButton: View {
     @Binding var keybinding: Keybinding
     @Binding var isRecording: Bool
-    /// Record modifiers alone (e.g. ^ Opt Cmd) instead of modifiers + a key.
     var modifiersOnly = false
-    /// Name of another action that already uses this shortcut, or nil if it's free.
     var conflict: (Keybinding) -> String? = { _ in nil }
 
     @State private var message: String?
@@ -25,7 +21,9 @@ struct KeybindingButton: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(message == nil ? Color.orange : Color.red)
                 } else {
-                    ForEach(keybinding.keyCaps, id: \.self) { keyCap($0) }
+                    ForEach(Array(keybinding.keyCaps.enumerated()), id: \.offset) { _, cap in
+                        keyCap(cap)
+                    }
                 }
             }
             .padding(.horizontal, 8)
@@ -53,11 +51,12 @@ struct KeybindingButton: View {
     private func capture(_ newBinding: Keybinding) {
         if let other = conflict(newBinding) {
             NSSound.beep()
-            message = "Already used by \(other)"
+            let notice = "Already used by \(other)"
+            message = notice
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                if message == "Already used by \(other)" { message = nil }
+                if message == notice { message = nil }
             }
-            return  // keep recording so you can try another shortcut
+            return
         }
         keybinding = newBinding
         isRecording = false
@@ -71,15 +70,10 @@ struct KeybindingButton: View {
             .background(.quaternary)
             .clipShape(RoundedRectangle(cornerRadius: 4))
     }
-
 }
 
-// MARK: - Pausing the shortcuts while recording
-
-/// While a shortcut is being recorded, hotkeys pass through to the panel
-/// instead of being acted on (and swallowed). Counted, so switching directly
-/// from one row to another stays paused.
 enum ServicePause {
+    // Reference-counted so switching directly from one recorder row to another stays paused.
     private static var activeRecorders = 0
 
     static func recordingChanged(_ recording: Bool) {
@@ -87,8 +81,6 @@ enum ServicePause {
         WindowResizerServiceSetPaused(activeRecorders > 0)
     }
 }
-
-// MARK: - Key Event Capture (NSViewRepresentable)
 
 struct KeyEventCaptureView: NSViewRepresentable {
     @Binding var isRecording: Bool
@@ -112,14 +104,12 @@ struct KeyEventCaptureView: NSViewRepresentable {
     }
 }
 
-// MARK: - Key Capture NSView
-
 final class KeyCaptureNSView: NSView {
     var onCapture: ((Keybinding) -> Void)?
     var onCancel: (() -> Void)?
     var modifiersOnly = false
-    private var heldChord: NSEvent.ModifierFlags = []  // every modifier held since the last release
-    private var heldShiftSides: UInt64 = 0             // which Shift keys, left and/or right
+    private var heldChord: NSEvent.ModifierFlags = []
+    private var heldShiftSides: UInt64 = 0
 
     var isRecording = false {
         didSet {
@@ -137,7 +127,6 @@ final class KeyCaptureNSView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
-    // Clicking another row's button, or closing the panel, cancels recording.
     override func resignFirstResponder() -> Bool {
         if isRecording { onCancel?() }
         return true
@@ -177,12 +166,10 @@ final class KeyCaptureNSView: NSView {
         let keycode = Int(event.keyCode)
         let modifiers = Self.names(of: event.modifierFlags)
 
-        // A bare Esc cancels.
         if modifiers.isEmpty && keycode == kVK_Escape {
             onCancel?()
             return
         }
-        // Key shortcuts need at least one modifier; a modifier chord takes no key.
         if modifiers.isEmpty || modifiersOnly {
             NSSound.beep()
             return
@@ -191,26 +178,23 @@ final class KeyCaptureNSView: NSView {
         onCapture?(Keybinding(keycode: keycode, modifiers: modifiers))
     }
 
-    // A modifier chord is recorded when it's let go: everything that was held.
-    // It needs at least two, or a single held key would keep opening the picker.
     override func flagsChanged(with event: NSEvent) {
         guard isRecording, modifiersOnly else { return }
         let held = event.modifierFlags.intersection([.control, .option, .command, .shift])
         if !held.isEmpty {
             heldChord.formUnion(held)
-            heldShiftSides |= UInt64(event.modifierFlags.rawValue) & (Keybinding.leftShiftBit | Keybinding.rightShiftBit)
+            heldShiftSides |= UInt64(event.modifierFlags.rawValue) & (Keybinding.leftShiftMask | Keybinding.rightShiftMask)
             return
         }
-        // A chord remembers which Shift it was held with, if only one.
         var chord = Self.names(of: heldChord)
         if let i = chord.firstIndex(of: "shift") {
-            if heldShiftSides == Keybinding.leftShiftBit { chord[i] = "leftShift" }
-            if heldShiftSides == Keybinding.rightShiftBit { chord[i] = "rightShift" }
+            if heldShiftSides == Keybinding.leftShiftMask { chord[i] = "leftShift" }
+            if heldShiftSides == Keybinding.rightShiftMask { chord[i] = "rightShift" }
         }
         heldChord = []
         heldShiftSides = 0
         if chord.count >= 2 {
-            onCapture?(Keybinding(keycode: -1, modifiers: chord))
+            onCapture?(Keybinding(keycode: Keybinding.modifierChordKeycode, modifiers: chord))
         } else if !chord.isEmpty {
             NSSound.beep()
         }

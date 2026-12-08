@@ -12,21 +12,19 @@ struct KeybindingSettingsView: View {
             Divider()
                 .opacity(0.5)
 
-            ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(KeybindingAction.allCases, id: \.self) { action in
-                        KeybindingRow(action: action, configManager: configManager)
-                    }
+            VStack(spacing: 2) {
+                ForEach(KeybindingAction.allCases, id: \.self) { action in
+                    KeybindingRow(action: action, configManager: configManager)
                 }
-                .padding(.vertical, 8)
             }
+            .padding(.vertical, 8)
 
             Divider()
                 .opacity(0.5)
 
             footerView
         }
-        .frame(width: 340, height: 612)
+        .frame(width: 340)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .confirmationDialog(
@@ -71,9 +69,12 @@ struct KeybindingSettingsView: View {
     }
 
     private func footerButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: icon).font(.system(size: 12, weight: .medium)) }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12, weight: .medium))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -94,25 +95,16 @@ struct KeybindingRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            // Clicking the name turns the shortcut off (struck through) or back on.
             HStack(spacing: 12) {
                 Image(systemName: action.icon)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(isEnabled ? .secondary : .tertiary)
                     .frame(width: 24)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(action.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .strikethrough(!isEnabled)
-                        .foregroundStyle(isEnabled ? .primary : .tertiary)
-                    // TEMPORARY, for checking snapshots; remove with the 520 -> 516 panel height.
-                    if action == .restoreSnapshot, let snapshot = configManager.snapshot {
-                        Text(snapshot.windows.count == 1 ? "1 window" : "\(snapshot.windows.count) windows")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text(action.displayName)
+                    .font(.system(size: 13, weight: .medium))
+                    .strikethrough(!isEnabled)
+                    .foregroundStyle(isEnabled ? .primary : .tertiary)
 
                 Spacer()
             }
@@ -142,15 +134,14 @@ struct KeybindingRow: View {
             )
             .opacity(isEnabled || isRecording ? 1 : 0.4)
         }
+        .frame(minHeight: 28)
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 8)
                 .fill(isRecording ? Color.accentColor.opacity(0.1) : Color.clear)
         )
     }
-
-    // MARK: Snapshot
 
     private func takeSnapshot() {
         guard configManager.takeSnapshot() else {
@@ -166,7 +157,9 @@ struct KeybindingRow: View {
             return "Snapshot the windows on screen now"
         }
         var apps: [String] = []
-        for window in snapshot.windows where !apps.contains(window.appName) { apps.append(window.appName) }
+        for window in snapshot.windows where !apps.contains(window.appName) {
+            apps.append(window.appName)
+        }
         return "Snapshot the windows on screen now, replacing this one: \(apps.joined(separator: ", "))"
     }
 }
