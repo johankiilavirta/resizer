@@ -7,8 +7,8 @@ private let kFrameMatchTolerancePx: CGFloat = 1.0
 private let kPlacementOverlapRatio: CGFloat = 0.75
 private let kPlacementEdgeSlackPx: CGFloat = 24.0
 private let kFullscreenRatio: CGFloat = 0.95
-private let kWaitPollIterations = 50
-private let kWaitPollIntervalUs: useconds_t = 5000
+private let kWaitPollIterations = 125
+private let kWaitPollIntervalUs: useconds_t = 2000
 
 private let log = Logger(subsystem: "com.windowresizer.app", category: "windows")
 

@@ -7,8 +7,90 @@ private let kMaxRecentWindows = 10
 private let kMaxUndoSteps = 20
 private let kMaxPickUndoWindows = 12
 private let kMaxHideAllWindows = 60
+private let kPickOverlapMinPx: CGFloat = 4.0
+private let kPickOverlapMinRatio: CGFloat = 0.05
+private let kPickAreaDominanceRatio: CGFloat = 1.05
 
 private let actionsLog = Logger(subsystem: "com.windowresizer.app", category: "actions")
+
+/// Orders picked windows back-to-front so larger windows never bury smaller overlapping ones.
+/// Non-overlapping or similarly sized windows preserve the user's original pick order.
+func orderPickedIndices(_ frames: [CGRect]) -> [Int] {
+    let n = frames.count
+    guard n > 1 else { return Array(frames.indices) }
+
+    let areas = frames.map { max(0, $0.width) * max(0, $0.height) }
+    var edges = Array(repeating: [Int](), count: n)
+    var inDegree = Array(repeating: 0, count: n)
+
+    for i in 0..<n {
+        guard areas[i] > 0 else { continue }
+        for j in (i + 1)..<n {
+            guard areas[j] > 0 else { continue }
+            let overlap = frames[i].intersection(frames[j])
+            guard !overlap.isNull, overlap.width >= kPickOverlapMinPx, overlap.height >= kPickOverlapMinPx else {
+                continue
+            }
+            let overlapArea = overlap.width * overlap.height
+            guard overlapArea >= kPickOverlapMinRatio * min(areas[i], areas[j]) else { continue }
+
+            if areas[i] > areas[j] * kPickAreaDominanceRatio {
+                edges[i].append(j)
+                inDegree[j] += 1
+            } else if areas[j] > areas[i] * kPickAreaDominanceRatio {
+                edges[j].append(i)
+                inDegree[i] += 1
+            }
+        }
+    }
+
+    var ready = (0..<n).filter { inDegree[$0] == 0 }
+    var order: [Int] = []
+    order.reserveCapacity(n)
+    while !ready.isEmpty {
+        ready.sort()
+        let u = ready.removeFirst()
+        order.append(u)
+        for v in edges[u] {
+            inDegree[v] -= 1
+            if inDegree[v] == 0 { ready.append(v) }
+        }
+    }
+    return order
+}
+
+/// Returns indices (into `desiredFrontToBack`) that must be raised back-to-front so all
+/// non-occluded windows sit at the top in `desiredFrontToBack` order with minimal flashing.
+func minimalRaiseIndices(
+    desiredFrontToBack: [(id: CGWindowID, frame: CGRect)],
+    screens: [DisplayInfo],
+    currentOnScreen: [CGWindowID]
+) -> [Int] {
+    guard !desiredFrontToBack.isEmpty else { return [] }
+
+    var visible: [Int] = []
+    var inFront: [CGRect] = []
+    for i in desiredFrontToBack.indices {
+        let frame = desiredFrontToBack[i].frame
+        if !isFrameCovered(frame, inFront: inFront, screens: screens) {
+            visible.append(i)
+        }
+        inFront.append(frame)
+    }
+    if visible.isEmpty { visible = [0] }
+
+    let visibleIDs = visible.map { desiredFrontToBack[$0].id }
+    for k in 0...visible.count {
+        let suffixIDs = visibleIDs[k...]
+        if suffixIDs.contains(0) { continue }
+        let raisedIDs = Set(visibleIDs[..<k].filter { $0 != 0 })
+        let remaining = currentOnScreen.filter { !raisedIDs.contains($0) }
+        if remaining.prefix(suffixIDs.count).elementsEqual(suffixIDs) {
+            return Array(visible[..<k].reversed())
+        }
+    }
+    return Array(visible.reversed())
+}
 
 private struct HistoryStep {
     var windows: [WindowState] = []
@@ -117,18 +199,26 @@ final class WindowActions {
     @discardableResult
     private func restoreStep(_ step: HistoryStep) -> Int {
         let restored = restoreWindowStates(step.windows)
-        let visible = step.windows.reversed().filter { !$0.appHidden && !$0.minimized && isWindowAlive($0.window) }
-        if visible.count == 1 {
-            raiseWindow(visible[0].window)
-        } else if visible.count > 1 {
-            for (index, s) in visible.enumerated() {
-                focusWindow(s.window)
-                if index < visible.count - 1 {
-                    waitUntilOnTop(s.window)
+        let aliveVisible = step.windows.filter { !$0.appHidden && !$0.minimized && isWindowAlive($0.window) }
+        let raiseOrder = minimalRaiseIndices(
+            desiredFrontToBack: aliveVisible.map { (windowNumber($0.window), $0.frame) },
+            screens: displays(),
+            currentOnScreen: onScreenWindowIDs()
+        )
+        var lastFocused: Window?
+        for (pos, idx) in raiseOrder.enumerated() {
+            let w = aliveVisible[idx].window
+            if raiseOrder.count == 1 && step.focused == nil {
+                raiseWindow(w)
+            } else {
+                focusWindow(w)
+                lastFocused = w
+                if pos < raiseOrder.count - 1 {
+                    waitUntilOnTop(w)
                 }
             }
         }
-        if let f = step.focused, isWindowAlive(f), !isAppHidden(f.pid), !isWindowMinimized(f) {
+        if let f = step.focused, f != lastFocused, isWindowAlive(f), !isAppHidden(f.pid), !isWindowMinimized(f) {
             focusWindow(f)
         }
         return restored
@@ -288,9 +378,11 @@ final class WindowActions {
     }
 
     func pickWindows(_ targets: [Window]) {
-        let affected = targets.flatMap { windowsAffectedByPick($0) }
+        let frames = targets.map { getWindowFrame($0) ?? .zero }
+        let ordered = orderPickedIndices(frames).map { targets[$0] }
+        let affected = ordered.flatMap { windowsAffectedByPick($0) }
         pushUndo(affected)
-        for target in targets {
+        for target in ordered {
             actionsLog.notice("Picker: focusing \(runningApp(target.pid)?.localizedName ?? "", privacy: .public)")
             bringToFront(target)
             if !waitUntilOnTop(target) {

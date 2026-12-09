@@ -231,6 +231,69 @@ func testParallelMap() {
     expect(parallelMap(input) { $0 * 3 + 1 } == input.map { $0 * 3 + 1 })
 }
 
+func testOrderPickedIndices() {
+    let full = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let left = CGRect(x: 0, y: 25, width: 720, height: 875)
+    let right = CGRect(x: 720, y: 25, width: 720, height: 875)
+    let rightSmaller = CGRect(x: 720, y: 25, width: 600, height: 875)
+    let popup = CGRect(x: 100, y: 100, width: 300, height: 200)
+
+    // Full + half: full always behind half regardless of pick order.
+    expect(orderPickedIndices([full, left]) == [0, 1], "full then half")
+    expect(orderPickedIndices([left, full]) == [1, 0], "half then full")
+
+    // Three nested overlapping windows: full -> half -> popup.
+    expect(orderPickedIndices([popup, full, left]) == [1, 2, 0], "nested 3 windows")
+
+    // Disjoint windows preserve user pick order even if sizes differ.
+    expect(orderPickedIndices([left, right]) == [0, 1], "disjoint equal")
+    expect(orderPickedIndices([rightSmaller, left]) == [0, 1], "disjoint smaller first")
+
+    // Nearly-equal overlapping windows preserve pick order.
+    expect(orderPickedIndices([full, full]) == [0, 1], "equal overlapping")
+
+    // Tiny sliver overlap (<5% area) does not override pick order.
+    let slightOverlap = CGRect(x: 0, y: 25, width: 730, height: 875)
+    expect(orderPickedIndices([rightSmaller, slightOverlap]) == [0, 1], "tiny overlap ignored")
+}
+
+func testMinimalRaiseIndices() {
+    let screens = [DisplayInfo(uuid: "main", visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875))]
+    let full = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let left = CGRect(x: 0, y: 25, width: 720, height: 875)
+    let right = CGRect(x: 720, y: 25, width: 720, height: 875)
+
+    // Fullscreen Ghostty covering Chrome, Discord, Code: only raise Ghostty (index 0).
+    let desiredFull: [(id: CGWindowID, frame: CGRect)] = [
+        (10, full), (20, full), (30, left), (40, right),
+    ]
+    expect(
+        minimalRaiseIndices(desiredFrontToBack: desiredFull, screens: screens, currentOnScreen: [30, 20, 10, 40]) == [0],
+        "occluded windows skipped"
+    )
+
+    // Already at the top in exact order: zero raises needed.
+    expect(
+        minimalRaiseIndices(desiredFrontToBack: desiredFull, screens: screens, currentOnScreen: [10, 20, 30, 40]) == [],
+        "already on top"
+    )
+
+    // Split screen (left=10, right=20) covered by picked Chrome (30): raise both back-to-front.
+    let desiredSplit: [(id: CGWindowID, frame: CGRect)] = [
+        (10, left), (20, right), (30, full),
+    ]
+    expect(
+        minimalRaiseIndices(desiredFrontToBack: desiredSplit, screens: screens, currentOnScreen: [30, 10, 20]) == [1, 0],
+        "split covered by chrome"
+    )
+
+    // Split screen where right=20 is already ahead of Chrome=30, only left=10 needs raising.
+    expect(
+        minimalRaiseIndices(desiredFrontToBack: desiredSplit, screens: screens, currentOnScreen: [20, 10, 30]) == [0],
+        "only top window needs raise"
+    )
+}
+
 func testShortcutEquality() {
     let a = Keybinding(keycode: kVK_LeftArrow, modifiers: ["control", "command"])
     let b = Keybinding(keycode: kVK_LeftArrow, modifiers: ["cmd", "ctrl"])
@@ -310,6 +373,8 @@ enum WindowResizerTests {
         testSnapshotParsing()
         testConfigAndModifiers()
         testParallelMap()
+        testOrderPickedIndices()
+        testMinimalRaiseIndices()
         testShortcutEquality()
         testKeyCaps()
         testConfigDataBehavior()

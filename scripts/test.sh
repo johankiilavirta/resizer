@@ -15,6 +15,7 @@ swiftc -target "$ARCH-apple-macos$MIN_MACOS" -sdk "$SDK" \
     tests/WindowResizerTests.swift \
     src/core/WindowResizer.swift \
     src/core/Snapshot.swift \
+    src/core/WindowActions.swift \
     src/app/KeybindingConfig.swift \
     -framework Foundation -framework AppKit -framework ApplicationServices -framework Carbon \
     -o "$TEST_DIR/WindowResizerTests"
