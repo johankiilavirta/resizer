@@ -12,16 +12,12 @@ APP_DIR="${APP_DIR:-$ROOT_DIR/WindowResizer.app}"
 BUILD_DIR="$ROOT_DIR/build"
 SDK="$(xcrun --show-sdk-path)"
 
-OBJC_SOURCES=(
-    src/core/WindowResizer.mm
-    src/core/Snapshot.mm
-    src/core/Config.mm
-    src/core/WindowActions.mm
-    src/core/WindowCarousel.mm
-    src/core/WindowResizerService.mm
-)
-
 SWIFT_SOURCES=(
+    src/core/WindowResizer.swift
+    src/core/Snapshot.swift
+    src/core/WindowActions.swift
+    src/core/WindowCarousel.swift
+    src/core/WindowResizerService.swift
     src/app/main.swift
     src/app/WindowResizerApp.swift
     src/app/KeybindingConfig.swift
@@ -62,23 +58,10 @@ build_arch() {
     local obj_dir="$BUILD_DIR/$arch"
     mkdir -p "$obj_dir"
 
-    local objects=()
-    for src in "${OBJC_SOURCES[@]}"; do
-        local name
-        name="$(basename "$src" .mm)"
-        local obj="$obj_dir/$name.o"
-        clang++ -std=c++17 -fobjc-arc -Os -Wall -Wextra \
-            -I src/core \
-            -arch "$arch" -mmacosx-version-min="$MIN_MACOS" -isysroot "$SDK" \
-            -c "$src" -o "$obj"
-        objects+=("$obj")
-    done
-
     swiftc -Osize -target "$arch-apple-macos$MIN_MACOS" -sdk "$SDK" \
-        -import-objc-header src/core/WindowResizerService.h \
         -module-cache-path "$obj_dir/module-cache" \
-        "${SWIFT_SOURCES[@]}" "${objects[@]}" \
-        -lc++ "${FRAMEWORKS[@]}" -Xlinker -dead_strip \
+        "${SWIFT_SOURCES[@]}" \
+        "${FRAMEWORKS[@]}" -Xlinker -dead_strip \
         -o "$out"
 }
 

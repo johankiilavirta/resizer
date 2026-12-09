@@ -77,7 +77,7 @@ enum ServicePause {
 
     static func recordingChanged(_ recording: Bool) {
         activeRecorders = max(0, activeRecorders + (recording ? 1 : -1))
-        WindowResizerServiceSetPaused(activeRecorders > 0)
+        WindowResizerService.shared.setPaused(activeRecorders > 0)
     }
 }
 

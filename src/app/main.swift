@@ -1,14 +1,7 @@
 import Foundation
 
-if CommandLine.argc >= 2,
-   let arg1 = CommandLine.unsafeArgv[1],
-   String(cString: arg1) == "--previews" {
-    CommandLine.unsafeArgv.withMemoryRebound(
-        to: UnsafePointer<CChar>?.self,
-        capacity: Int(CommandLine.argc)
-    ) { argv in
-        WindowResizerRunPreviewHelper(CommandLine.argc, argv)
-    }
+if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--previews" {
+    runPreviewHelper(arguments: CommandLine.arguments)
     exit(0)
 }
 

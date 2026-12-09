@@ -4,8 +4,14 @@ import Carbon.HIToolbox
 
 struct Keybinding: Codable, Equatable {
     static let modifierChordKeycode = -1
+    static let modifierMask: UInt64 =
+        CGEventFlags.maskControl.rawValue |
+        CGEventFlags.maskCommand.rawValue |
+        CGEventFlags.maskAlternate.rawValue |
+        CGEventFlags.maskShift.rawValue
     static let leftShiftMask = UInt64(NX_DEVICELSHIFTKEYMASK)
     static let rightShiftMask = UInt64(NX_DEVICERSHIFTKEYMASK)
+    static let shiftSideMask = leftShiftMask | rightShiftMask
 
     var keycode: Int
     var modifiers: [String]
@@ -29,8 +35,22 @@ struct Keybinding: Codable, Equatable {
         ]
     }()
 
+    static func parseModifierList(_ mods: [String]) -> UInt64 {
+        mods.reduce(0) { $0 | (modifierInfo[$1.lowercased()]?.flags ?? 0) }
+    }
+
+    static func modifiersMatch(held: UInt64, wanted: UInt64) -> Bool {
+        if (held & modifierMask) != (wanted & modifierMask) { return false }
+        let side = wanted & shiftSideMask
+        return side == 0 || (held & shiftSideMask) == side
+    }
+
     var cgEventFlags: UInt64 {
-        modifiers.reduce(0) { $0 | (Self.modifierInfo[$1.lowercased()]?.flags ?? 0) }
+        Self.parseModifierList(modifiers)
+    }
+
+    var isEnabled: Bool {
+        enabled ?? true
     }
 
     func isSameShortcut(as other: Keybinding) -> Bool {
@@ -103,6 +123,8 @@ enum KeybindingAction: String, CaseIterable {
     case resizeLeft, resizeRight, splitSideBySide, splitStacked, hide, unhide, hideAll, fullscreen, undo, redo
     case windowPicker, restoreSnapshot
 
+    static let executableActions: [KeybindingAction] = allCases.filter { $0 != .windowPicker }
+
     var isModifierChord: Bool {
         self == .windowPicker || self == .restoreSnapshot
     }
@@ -133,6 +155,21 @@ enum KeybindingAction: String, CaseIterable {
 struct WindowPickerConfig: Codable, Equatable {
     var enabled: Bool?
     var modifiers: [String]?
+
+    init(enabled: Bool? = nil, modifiers: [String]? = nil) {
+        self.enabled = enabled
+        self.modifiers = modifiers
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, modifiers
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try? c.decodeIfPresent(Bool.self, forKey: .enabled)
+        self.modifiers = try? c.decodeIfPresent([String].self, forKey: .modifiers)
+    }
 }
 
 struct SnapshotWindow: Codable, Equatable {
@@ -141,17 +178,112 @@ struct SnapshotWindow: Codable, Equatable {
     var title: String
     var frame: SnapshotRect
     var display: String
-    var displayFrame: SnapshotRect
+    var displayFrame: SnapshotRect?
+
+    init(
+        app: String,
+        appName: String? = nil,
+        title: String = "",
+        frame: SnapshotRect,
+        display: String = "",
+        displayFrame: SnapshotRect? = nil
+    ) {
+        self.app = app
+        self.appName = appName ?? app
+        self.title = title
+        self.frame = frame
+        self.display = display
+        self.displayFrame = displayFrame
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case app, appName, title, frame, display, displayFrame
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let app = try c.decode(String.self, forKey: .app)
+        guard !app.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .app, in: c, debugDescription: "Empty app bundle ID")
+        }
+        self.app = app
+        self.appName = (try? c.decodeIfPresent(String.self, forKey: .appName)) ?? app
+        self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        self.frame = try c.decode(SnapshotRect.self, forKey: .frame)
+        self.display = (try? c.decodeIfPresent(String.self, forKey: .display)) ?? ""
+        self.displayFrame = try? c.decodeIfPresent(SnapshotRect.self, forKey: .displayFrame)
+    }
 }
 
 struct SnapshotRect: Codable, Equatable {
     var x, y, width, height: Double
+
+    init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    init(_ rect: CGRect) {
+        self.x = rect.origin.x
+        self.y = rect.origin.y
+        self.width = rect.size.width
+        self.height = rect.size.height
+    }
+
+    var cgRect: CGRect {
+        CGRect(x: x, y: y, width: width, height: height)
+    }
 }
 
-struct KeybindingConfigData: Codable {
+private struct LossyDecodable<T: Decodable>: Decodable {
+    let value: T?
+
+    init(from decoder: Decoder) {
+        self.value = try? T(from: decoder)
+    }
+}
+
+struct KeybindingConfigData: Codable, Equatable {
     var keybindings: [String: Keybinding]
     var windowPicker: WindowPickerConfig?
     var snapshot: [SnapshotWindow]?
+
+    init(keybindings: [String: Keybinding], windowPicker: WindowPickerConfig? = nil, snapshot: [SnapshotWindow]? = nil) {
+        self.keybindings = keybindings
+        self.windowPicker = windowPicker
+        self.snapshot = snapshot
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case keybindings, windowPicker, snapshot
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        var bindings: [String: Keybinding] = [:]
+        if let rawBindings = try? c.decodeIfPresent([String: LossyDecodable<Keybinding>].self, forKey: .keybindings) {
+            for (k, v) in rawBindings {
+                if let binding = v.value { bindings[k] = binding }
+            }
+        }
+        self.keybindings = bindings
+        self.windowPicker = try? c.decodeIfPresent(WindowPickerConfig.self, forKey: .windowPicker)
+        if let rawSnapshot = try? c.decodeIfPresent([LossyDecodable<SnapshotWindow>].self, forKey: .snapshot) {
+            let valid = rawSnapshot.compactMap(\.value)
+            self.snapshot = valid.isEmpty ? nil : valid
+        } else {
+            self.snapshot = nil
+        }
+    }
+
+    static func decode(from data: Data?) -> KeybindingConfigData {
+        guard let data, let decoded = try? JSONDecoder().decode(KeybindingConfigData.self, from: data) else {
+            return .defaults
+        }
+        return decoded
+    }
 
     static var defaults: KeybindingConfigData {
         var bindings: [String: Keybinding] = [:]
@@ -163,9 +295,10 @@ struct KeybindingConfigData: Codable {
 
     func binding(for action: KeybindingAction) -> Keybinding {
         if action == .windowPicker {
+            let validMods = windowPicker?.modifiers.flatMap { Keybinding.parseModifierList($0) != 0 ? $0 : nil }
             return Keybinding(
                 keycode: Keybinding.modifierChordKeycode,
-                modifiers: windowPicker?.modifiers ?? action.defaultKeybinding.modifiers,
+                modifiers: validMods ?? action.defaultKeybinding.modifiers,
                 enabled: windowPicker?.enabled
             )
         }
