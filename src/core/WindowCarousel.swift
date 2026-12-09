@@ -122,7 +122,6 @@ final class WindowCarousel {
     private var slots: Int = 0
     private var panelWidth: CGFloat = 0
     private var previews: [CGWindowID: NSImage] = [:]
-    private var awaitingPreviews: Set<CGWindowID> = []
     private var fadingIn: Set<CGWindowID> = []
     private var generation: UInt = 0
     private var hideCount: UInt = 0
@@ -138,11 +137,14 @@ final class WindowCarousel {
         current = frontmostWindow()
 
         var windows = windowsFrontToBack(limit: kMaxWindows)
-        if let current {
+        if var current {
             if let idx = windows.firstIndex(of: current) {
-                windows.remove(at: idx)
+                let existing = windows.remove(at: idx)
+                windows.insert(existing, at: 0)
+            } else {
+                current.number = windowNumber(current)
+                windows.insert(current, at: 0)
             }
-            windows.insert(current, at: 0)
         }
 
         for w in windows {
@@ -199,19 +201,16 @@ final class WindowCarousel {
 
     // Capture in a child process so ScreenCaptureKit's threads and memory don't stay resident.
     private func capturePreviews() {
-        awaitingPreviews.removeAll()
         guard CGPreflightScreenCaptureAccess(), let executableURL = Bundle.main.executableURL else { return }
 
-        var requested = Set<CGWindowID>()
         var args = ["--previews"]
         for a in apps {
             for w in a.windows where w.window.number != 0 {
                 let size = windowRectOnCard(w, card: fittedCardSize(screen: w.screen.size, scale: 1)).size
                 args.append(String(format: "%u:%.0f:%.0f", w.window.number, size.width * kCaptureScale, size.height * kCaptureScale))
-                requested.insert(w.window.number)
             }
         }
-        guard !requested.isEmpty else { return }
+        guard args.count > 1 else { return }
 
         let task = Process()
         let pipe = Pipe()
@@ -219,7 +218,6 @@ final class WindowCarousel {
         task.arguments = args
         task.standardOutput = pipe
         guard (try? task.run()) != nil else { return }
-        awaitingPreviews = requested
 
         let gen = generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -249,9 +247,8 @@ final class WindowCarousel {
             if previews[number] == nil { newlyLoaded.insert(number) }
             previews[number] = image
         }
-        let changed = Set(images.keys).union(awaitingPreviews)
-        awaitingPreviews.removeAll()
-        guard isVisible else { return }
+        let changed = Set(images.keys)
+        guard isVisible, !changed.isEmpty else { return }
 
         fadingIn = newlyLoaded
         for i in apps.indices {
@@ -534,32 +531,12 @@ final class WindowCarousel {
         let height = card.frame.height
         let stale = app.hidden || w.minimized
         let hasPreview = previews[w.window.number] != nil
-        let awaitingPreview = awaitingPreviews.contains(w.window.number)
         card.layer?.masksToBounds = true
 
         let window = windowView(w, card: card.frame.size)
         card.addSubview(window)
 
-        if !hasPreview && !awaitingPreview {
-            let name = makeLabel(
-                app.name,
-                font: .systemFont(ofSize: 12, weight: .medium),
-                color: stale ? .tertiaryLabelColor : .secondaryLabelColor
-            )
-            name.alignment = .center
-            name.lineBreakMode = .byTruncatingTail
-            name.sizeToFit()
-            let shown = window.frame.intersection(card.bounds)
-            let h = name.frame.height
-            let shownRect = shown.isNull ? .zero : shown
-            name.frame = NSRect(
-                x: shownRect.minX + 4,
-                y: round(shownRect.midY - h / 2),
-                width: max(shownRect.width - 8, 0),
-                height: h
-            )
-            card.addSubview(name)
-        } else if hasPreview && stale {
+        if hasPreview && stale {
             window.addSubview(layerView(frame: window.bounds, fill: NSColor(white: 0, alpha: 0.3)))
         }
 
