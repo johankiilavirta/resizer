@@ -117,9 +117,15 @@ final class WindowActions {
     @discardableResult
     private func restoreStep(_ step: HistoryStep) -> Int {
         let restored = restoreWindowStates(step.windows)
-        for s in step.windows.reversed() {
-            if !s.appHidden && !s.minimized && isWindowAlive(s.window) {
-                raiseWindow(s.window)
+        let visible = step.windows.reversed().filter { !$0.appHidden && !$0.minimized && isWindowAlive($0.window) }
+        if visible.count == 1 {
+            raiseWindow(visible[0].window)
+        } else if visible.count > 1 {
+            for (index, s) in visible.enumerated() {
+                focusWindow(s.window)
+                if index < visible.count - 1 {
+                    waitUntilOnTop(s.window)
+                }
             }
         }
         if let f = step.focused, isWindowAlive(f), !isAppHidden(f.pid), !isWindowMinimized(f) {

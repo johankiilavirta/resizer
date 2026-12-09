@@ -404,19 +404,34 @@ private func restoreWindowPlacement(_ s: WindowState) -> Bool {
 func restoreWindowStates(_ states: [WindowState]) -> Int {
     var restored = 0
     var byApp: [pid_t: [WindowState]] = [:]
-    for s in states {
+    var unhiddenPids = Set<pid_t>()
+    var needsOnScreen: [CGWindowID] = []
+    for s in states.reversed() {
         guard isWindowAlive(s.window) else { continue }
         if s.appHidden {
             if hideApp(s.window.pid) { restored += 1 }
         } else {
+            if isAppHidden(s.window.pid) { unhiddenPids.insert(s.window.pid) }
+            let wasOffScreen = unhiddenPids.contains(s.window.pid) || (!s.minimized && isWindowMinimized(s.window))
             unhideApp(s.window.pid)
             byApp[s.window.pid, default: []].append(s)
+            if wasOffScreen && !s.minimized {
+                let id = windowNumber(s.window)
+                if id != 0 { needsOnScreen.append(id) }
+            }
         }
     }
 
     let groups = Array(byApp.values)
     let placedCounts = parallelMap(groups) { group in
         group.reduce(0) { $0 + (restoreWindowPlacement($1) ? 1 : 0) }
+    }
+    if !needsOnScreen.isEmpty {
+        let wanted = Set(needsOnScreen)
+        _ = waitFor {
+            let onScreen = Set(onScreenWindowIDs())
+            return wanted.isSubset(of: onScreen)
+        }
     }
     return restored + placedCounts.reduce(0, +)
 }
