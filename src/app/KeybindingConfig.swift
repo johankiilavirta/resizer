@@ -9,7 +9,7 @@ struct Keybinding: Codable, Equatable {
 
     var keycode: Int
     var modifiers: [String]
-    var enabled: Bool? = nil
+    var enabled: Bool?
 
     private static let modifierInfo: [String: (flags: UInt64, cap: String)] = {
         let control = CGEventFlags.maskControl.rawValue
@@ -131,15 +131,8 @@ enum KeybindingAction: String, CaseIterable {
 }
 
 struct WindowPickerConfig: Codable, Equatable {
-    var enabled: Bool? = nil
-    var modifiers: [String]? = nil
-}
-
-struct Snapshot: Codable, Equatable {
-    var id = UUID().uuidString
-    var name: String
-    var takenAt: Date
-    var windows: [SnapshotWindow]
+    var enabled: Bool?
+    var modifiers: [String]?
 }
 
 struct SnapshotWindow: Codable, Equatable {
@@ -158,7 +151,7 @@ struct SnapshotRect: Codable, Equatable {
 struct KeybindingConfigData: Codable {
     var keybindings: [String: Keybinding]
     var windowPicker: WindowPickerConfig?
-    var snapshots: [Snapshot]?
+    var snapshot: [SnapshotWindow]?
 
     static var defaults: KeybindingConfigData {
         var bindings: [String: Keybinding] = [:]

@@ -1,6 +1,6 @@
 #import <Cocoa/Cocoa.h>
-#include "Snapshot.h"
 #include <set>
+#include "Snapshot.h"
 
 static constexpr size_t kMaxSnapshotWindows = 20;
 static constexpr size_t kMaxOnScreenWindows = 100;

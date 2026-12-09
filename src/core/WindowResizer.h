@@ -8,7 +8,7 @@
 
 class AXRef {
 public:
-    AXRef() : ref_(nullptr) {}
+    AXRef() = default;
     static AXRef adopt(AXUIElementRef r) { AXRef a; a.ref_ = r; return a; }
     static AXRef retain(AXUIElementRef r) { if (r) CFRetain(r); return adopt(r); }
 
@@ -25,7 +25,7 @@ public:
     bool operator!=(const AXRef& o) const { return !(*this == o); }
 
 private:
-    AXUIElementRef ref_;
+    AXUIElementRef ref_ = nullptr;
 };
 
 struct Window {
@@ -33,7 +33,7 @@ struct Window {
     pid_t pid = 0;
     CGWindowID number = 0;
 
-    explicit operator bool() const { return (bool)element && pid > 0; }
+    explicit operator bool() const { return static_cast<bool>(element) && pid > 0; }
     bool operator==(const Window& o) const { return element == o.element; }
     bool operator!=(const Window& o) const { return !(*this == o); }
 };
@@ -79,7 +79,6 @@ Window frontmostWindow();
 bool isWindowAlive(const Window& w);
 bool getWindowInfo(const Window& w, WindowInfo& out);
 bool getWindowFrame(const Window& w, CGRect& out);
-bool setWindowFrame(const Window& w, CGRect frame);
 void raiseWindow(const Window& w);
 bool isWindowMinimized(const Window& w);
 bool minimizeWindow(const Window& w);

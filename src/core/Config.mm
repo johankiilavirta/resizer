@@ -3,10 +3,7 @@
 #include <os/log.h>
 #include "Config.h"
 
-static os_log_t configLog() {
-    static os_log_t log = os_log_create("com.windowresizer.app", "config");
-    return log;
-}
+static const os_log_t kLog = os_log_create("com.windowresizer.app", "config");
 
 static constexpr CGEventFlags kCtrlCmd = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
 static constexpr CGEventFlags kDefaultPickerModifiers =
@@ -74,7 +71,6 @@ AppConfig parseAppConfigJSON(NSData *data) {
     for (const auto& a : kActions) {
         config.keybindings[a.action] = a.key;
     }
-    config.pickerEnabled = true;
     config.pickerModifiers = kDefaultPickerModifiers;
 
     NSDictionary *root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -90,10 +86,7 @@ AppConfig parseAppConfigJSON(NSData *data) {
             }
         }
 
-        NSArray *snapshots = root[@"snapshots"];
-        if ([snapshots isKindOfClass:[NSArray class]] && [snapshots.firstObject isKindOfClass:[NSDictionary class]]) {
-            config.snapshot = parseSnapshot(((NSDictionary *)snapshots.firstObject)[@"windows"]);
-        }
+        config.snapshot = parseSnapshot(root[@"snapshot"]);
 
         NSDictionary *keys = root[@"keybindings"];
         if ([keys isKindOfClass:[NSDictionary class]]) {
@@ -109,7 +102,7 @@ AppConfig parseAppConfigJSON(NSData *data) {
             }
         }
     } else if (data) {
-        os_log(configLog(), "Cannot read config.json, using defaults");
+        os_log(kLog, "Cannot read config.json, using defaults");
     }
 
     return config;
@@ -125,7 +118,7 @@ static NSString *configPath() {
 
 AppConfig loadAppConfig() {
     AppConfig config = parseAppConfigJSON([NSData dataWithContentsOfFile:configPath()]);
-    os_log(configLog(), "Config loaded: picker %{public}s, snapshot of %zu windows",
+    os_log(kLog, "Config loaded: picker %{public}s, snapshot of %zu windows",
            config.pickerEnabled ? "on" : "off", config.snapshot.size());
     return config;
 }
@@ -148,13 +141,13 @@ void startConfigWatcher(void (^onChange)(void)) {
     NSString *dir = configDirectory();
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
 
-    // Watch the directory rather than the file so atomic renames and initial creation trigger reloads.
+    // Watch the directory so atomic saves and first-time creation are seen.
     g_configStream = FSEventStreamCreate(
         nullptr, configDirectoryChanged, nullptr, (__bridge CFArrayRef)@[dir],
         kFSEventStreamEventIdSinceNow, 0.2,
         kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes);
     if (!g_configStream) {
-        os_log(configLog(), "Cannot watch %{public}@", dir);
+        os_log(kLog, "Cannot watch %{public}@", dir);
         return;
     }
     FSEventStreamSetDispatchQueue(g_configStream, dispatch_get_main_queue());

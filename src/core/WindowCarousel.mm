@@ -1,9 +1,9 @@
-#import "WindowCarousel.h"
-#import "WindowResizerService.h"
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <algorithm>
 #include <vector>
+#include "WindowCarousel.h"
+#include "WindowResizerService.h"
 
 static constexpr size_t kMaxWindows = 60;
 static constexpr NSInteger kMaxSlots = 7;
@@ -12,6 +12,7 @@ static constexpr CGFloat kCardMaxWidth = 216;
 static constexpr CGFloat kCardMaxHeight = 144;
 static constexpr CGFloat kCaptureScale = 2;
 static constexpr uint64_t kPreviewRetentionNs = 5 * NSEC_PER_SEC;
+static constexpr CFTimeInterval kPreviewFadeDuration = 0.15;
 static constexpr CGFloat kStackOffset = 13;
 static constexpr NSInteger kMaxStackBehind = 2;
 static constexpr CGFloat kUnselectedScale = 0.86;
@@ -48,7 +49,6 @@ struct CarouselApp {
 
 @implementation CarouselGroupView
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
-    (void)event;
     return YES;
 }
 
@@ -57,7 +57,6 @@ struct CarouselApp {
 }
 
 - (void)mouseDown:(NSEvent *)event {
-    (void)event;
     if (self.onClick) self.onClick(self.index);
 }
 @end
@@ -106,17 +105,6 @@ static NSRect windowRectOnCard(const CarouselWindow& w, NSSize card) {
     return NSMakeRect(round((w.frame.origin.x - s.origin.x) * sx), card.height - top - height, width, height);
 }
 
-static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview) {
-    NSView *v = layerView(windowRectOnCard(w, card), [NSColor colorWithWhite:0.36 alpha:1],
-                          [NSColor colorWithWhite:1 alpha:0.28], 1, 3);
-    v.layer.masksToBounds = YES;
-    if (preview) {
-        v.layer.contents = preview;
-        v.layer.contentsGravity = kCAGravityResizeAspectFill;
-    }
-    return v;
-}
-
 @implementation WindowCarousel {
     NSPanel *_panel;
     std::vector<CarouselApp> _apps;
@@ -126,8 +114,10 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
     NSInteger _slots;
     CGFloat _panelWidth;
     NSMutableDictionary<NSNumber *, NSImage *> *_previews;
+    NSSet<NSNumber *> *_awaitingPreviews;
+    NSSet<NSNumber *> *_fadingIn;
     NSUInteger _generation;
-    NSUInteger _hides;
+    NSUInteger _hideCount;
 }
 
 - (BOOL)isVisible {
@@ -189,12 +179,12 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
     if (count == 0 || (count == 1 && _current)) return;
     ++_generation;
     [self prunePreviews];
+    [self capturePreviews];
     [self buildPanel];
     if (!_panel) return;
     [self layoutAnimated:NO];
     [_panel orderFrontRegardless];
     if (self.onVisibilityChange) self.onVisibilityChange(YES);
-    [self capturePreviews];
 }
 
 - (void)prunePreviews {
@@ -210,10 +200,11 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
     }
 }
 
-// Run ScreenCaptureKit in a short-lived child process so its media/CoreAudio threads
-// and memory do not remain resident in the background app.
+// Capture in a child process so ScreenCaptureKit's threads and memory don't stay resident.
 - (void)capturePreviews {
+    _awaitingPreviews = nil;
     if (!CGPreflightScreenCaptureAccess()) return;
+    NSMutableSet<NSNumber *> *requested = [NSMutableSet set];
     NSMutableArray *args = [NSMutableArray arrayWithObject:@"--previews"];
     for (const auto& a : _apps) {
         for (const auto& w : a.windows) {
@@ -221,50 +212,60 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
             NSSize size = windowRectOnCard(w, fittedCardSize(w.screen.size, 1)).size;
             [args addObject:[NSString stringWithFormat:@"%u:%.0f:%.0f",
                              w.window.number, size.width * kCaptureScale, size.height * kCaptureScale]];
+            [requested addObject:@(w.window.number)];
         }
     }
 
-    if (args.count <= 1) return;
+    if (requested.count == 0) return;
 
     NSTask *task = [[NSTask alloc] init];
     task.executableURL = NSBundle.mainBundle.executableURL;
     task.arguments = args;
     task.standardOutput = [NSPipe pipe];
+    if (![task launchAndReturnError:nil]) return;
+    _awaitingPreviews = requested;
+
     NSUInteger generation = _generation;
     __weak WindowCarousel *weakSelf = self;
-    if (![task launchAndReturnError:nil]) return;
-
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSData *data = [[task.standardOutput fileHandleForReading] readDataToEndOfFile];
         [task waitUntilExit];
+        NSMutableDictionary<NSNumber *, NSImage *> *images = [NSMutableDictionary dictionary];
         for (NSUInteger at = 0; at + 8 <= data.length;) {
             uint32_t header[2];
             [data getBytes:header range:NSMakeRange(at, 8)];
             if (at + 8 + header[1] > data.length) break;
-            NSImage *image = [[NSImage alloc] initWithData:[data subdataWithRange:NSMakeRange(at + 8, header[1])]];
-            NSNumber *number = @(header[0]);
+            images[@(header[0])] = [[NSImage alloc] initWithData:[data subdataWithRange:NSMakeRange(at + 8, header[1])]];
             at += 8 + header[1];
-            if (image) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [weakSelf storePreview:image forWindow:number generation:generation];
-                });
-            }
         }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf storePreviews:images generation:generation];
+        });
     });
 }
 
-- (void)storePreview:(NSImage *)preview forWindow:(NSNumber *)number generation:(NSUInteger)generation {
+- (void)storePreviews:(NSDictionary<NSNumber *, NSImage *> *)images generation:(NSUInteger)generation {
     if (generation != _generation) return;
-    _previews[number] = preview;
+    NSMutableSet<NSNumber *> *fadingIn = [NSMutableSet set];
+    for (NSNumber *number in images) {
+        if (!_previews[number]) [fadingIn addObject:number];
+        _previews[number] = images[number];
+    }
+    NSMutableSet<NSNumber *> *changed = [NSMutableSet setWithArray:images.allKeys];
+    if (_awaitingPreviews) [changed unionSet:_awaitingPreviews];
+    _awaitingPreviews = nil;
     if (!self.isVisible) return;
+
+    _fadingIn = fadingIn;
     for (size_t i = 0; i < _apps.size(); i++) {
         for (const auto& w : _apps[i].windows) {
-            if (w.window.number == number.unsignedIntValue) {
+            if ([changed containsObject:@(w.window.number)]) {
                 [self rebuildGroup:(NSInteger)i];
                 break;
             }
         }
     }
+    _fadingIn = nil;
 }
 
 - (void)hide {
@@ -274,11 +275,11 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
     if (self.onVisibilityChange) self.onVisibilityChange(NO);
     for (auto& a : _apps) a.view = nil;
 
-    NSUInteger hide = ++_hides;
+    NSUInteger hideCount = ++_hideCount;
     __weak WindowCarousel *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kPreviewRetentionNs), dispatch_get_main_queue(), ^{
         WindowCarousel *strongSelf = weakSelf;
-        if (!strongSelf || hide != strongSelf->_hides || strongSelf.isVisible) return;
+        if (!strongSelf || hideCount != strongSelf->_hideCount || strongSelf.isVisible) return;
         ++strongSelf->_generation;
         [strongSelf->_previews removeAllObjects];
     });
@@ -465,7 +466,7 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
                                  w.mark ? NSColor.systemYellowColor : [NSColor colorWithWhite:1 alpha:0.45 - 0.1 * k],
                                  w.mark ? 2 : 1, 8);
         back.layer.masksToBounds = YES;
-        [back addSubview:windowView(w, back.bounds.size, _previews[@(w.window.number)])];
+        [back addSubview:[self windowView:w card:back.bounds.size]];
         [back addSubview:layerView(back.bounds, [NSColor colorWithWhite:0 alpha:0.25 + 0.15 * k], NSColor.clearColor, 0, 0)];
         [group addSubview:back];
     }
@@ -485,7 +486,7 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
                              [NSColor colorWithWhite:selected ? 0.19 : 0.15 alpha:1],
                              border, front.mark ? 3 : selected ? 2.5 : 1, 8);
     [group addSubview:card];
-    [self fillCard:card preview:_previews[@(front.window.number)] app:app window:front selected:selected];
+    [self fillCard:card app:app window:front selected:selected];
 
     NSTextField *title = label(front.title.length ? front.title : app.name,
                                [NSFont systemFontOfSize:12.5 weight:selected ? NSFontWeightSemibold : NSFontWeightRegular],
@@ -498,31 +499,40 @@ static NSView *windowView(const CarouselWindow& w, NSSize card, NSImage *preview
     [group addSubview:title];
 }
 
-static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
-    NSString *status = nil;
-    if (app.hidden) {
-        status = @"Hidden";
-    } else if (w.minimized) {
-        status = @"Minimized";
+- (NSView *)windowView:(const CarouselWindow&)w card:(NSSize)card {
+    NSView *v = layerView(windowRectOnCard(w, card), [NSColor colorWithWhite:0.36 alpha:1],
+                          [NSColor colorWithWhite:1 alpha:0.28], 1, 3);
+    v.layer.masksToBounds = YES;
+    NSNumber *number = @(w.window.number);
+    NSImage *preview = _previews[number];
+    if (!preview) return v;
+
+    CALayer *image = [CALayer layer];
+    image.frame = v.layer.bounds;
+    image.contents = preview;
+    image.contentsGravity = kCAGravityResizeAspectFill;
+    if ([_fadingIn containsObject:number]) {
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @0;
+        fade.toValue = @1;
+        fade.duration = kPreviewFadeDuration;
+        [image addAnimation:fade forKey:nil];
     }
-    if (app.windows.size() > 1) {
-        NSString *count = [NSString stringWithFormat:@"%ld of %lu", (long)app.selected + 1, (unsigned long)app.windows.size()];
-        status = status ? [NSString stringWithFormat:@"%@ · %@", status, count] : count;
-    }
-    return status;
+    [v.layer addSublayer:image];
+    return v;
 }
 
-- (void)fillCard:(NSView *)card preview:(NSImage *)preview app:(const CarouselApp&)app
-          window:(const CarouselWindow&)w selected:(bool)selected {
-    CGFloat width = card.frame.size.width;
+- (void)fillCard:(NSView *)card app:(const CarouselApp&)app window:(const CarouselWindow&)w selected:(bool)selected {
     CGFloat height = card.frame.size.height;
     bool stale = app.hidden || w.minimized;
+    bool hasPreview = _previews[@(w.window.number)] != nil;
+    bool awaitingPreview = [_awaitingPreviews containsObject:@(w.window.number)];
     card.layer.masksToBounds = YES;
 
-    NSView *window = windowView(w, card.frame.size, preview);
+    NSView *window = [self windowView:w card:card.frame.size];
     [card addSubview:window];
 
-    if (!preview) {
+    if (!hasPreview && !awaitingPreview) {
         NSTextField *name = label(app.name, [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
                                   stale ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor);
         name.alignment = NSTextAlignmentCenter;
@@ -532,7 +542,7 @@ static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
         CGFloat h = name.frame.size.height;
         name.frame = NSMakeRect(NSMinX(shown) + 4, round(NSMidY(shown) - h / 2), MAX(NSWidth(shown) - 8, 0), h);
         [card addSubview:name];
-    } else if (stale) {
+    } else if (hasPreview && stale) {
         [window addSubview:layerView(window.bounds, [NSColor colorWithWhite:0 alpha:0.3], NSColor.clearColor, 0, 0)];
     }
 
@@ -546,17 +556,6 @@ static NSString *cardStatus(const CarouselApp& app, const CarouselWindow& w) {
     shadow.shadowOffset = NSMakeSize(0, -1);
     icon.shadow = shadow;
     [card addSubview:icon];
-
-    if (NSString *status = cardStatus(app, w)) {
-        NSTextField *s = label(status, [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold], NSColor.whiteColor);
-        [s sizeToFit];
-        CGFloat pillWidth = s.frame.size.width + 12;
-        NSView *pill = layerView(NSMakeRect(width - pillWidth - 6, height - 21, pillWidth, 15),
-                                 [NSColor colorWithWhite:0 alpha:0.62], NSColor.clearColor, 0, 7.5);
-        s.frame = NSMakeRect(6, 1, s.frame.size.width, 13);
-        [pill addSubview:s];
-        [card addSubview:pill];
-    }
 }
 
 @end
@@ -567,61 +566,65 @@ static NSData *encodePNG(CGImageRef image) {
     return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
+static NSDictionary<NSNumber *, NSValue *> *parsePreviewRequests(int argc, const char *const *argv) {
+    NSMutableDictionary<NSNumber *, NSValue *> *sizes = [NSMutableDictionary dictionary];
+    for (int i = 2; i < argc; i++) {
+        unsigned number = 0;
+        double width = 0;
+        double height = 0;
+        if (sscanf(argv[i], "%u:%lf:%lf", &number, &width, &height) == 3 && width >= 1 && height >= 1) {
+            sizes[@(number)] = @(NSMakeSize(width, height));
+        }
+    }
+    return sizes;
+}
+
+API_AVAILABLE(macos(14.0)) static SCStreamConfiguration *previewConfiguration(NSSize size) {
+    SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+    config.width = (size_t)size.width;
+    config.height = (size_t)size.height;
+    config.showsCursor = NO;
+    config.scalesToFit = YES;
+    config.preservesAspectRatio = YES;
+    config.ignoreShadowsSingleWindow = YES;
+    return config;
+}
+
 void WindowResizerRunPreviewHelper(int argc, const char *const *argv) {
     @autoreleasepool {
         if (@available(macOS 14.0, *)) {
-            // Establish a window server connection; SCContentFilter aborts with CGS_REQUIRE_INIT without it.
+            NSDictionary<NSNumber *, NSValue *> *wanted = parsePreviewRequests(argc, argv);
+            if (wanted.count == 0) return;
+
+            // SCContentFilter aborts with CGS_REQUIRE_INIT without a window server connection.
             [NSApplication sharedApplication];
 
-            NSMutableDictionary<NSNumber *, NSValue *> *wanted = [NSMutableDictionary dictionary];
-            for (int i = 2; i < argc; i++) {
-                unsigned number = 0;
-                double width = 0;
-                double height = 0;
-                if (sscanf(argv[i], "%u:%lf:%lf", &number, &width, &height) == 3 && width >= 1 && height >= 1) {
-                    wanted[@(number)] = @(NSMakeSize(width, height));
-                }
-            }
-
-            if (wanted.count > 0) {
-                dispatch_group_t group = dispatch_group_create();
-                dispatch_group_enter(group);
-                [SCShareableContent getShareableContentExcludingDesktopWindows:YES
-                                                           onScreenWindowsOnly:NO
-                                                             completionHandler:^(SCShareableContent *content, NSError *error) {
-                    (void)error;
-                    for (SCWindow *window in content.windows) {
-                        NSValue *size = wanted[@(window.windowID)];
-                        if (!size) continue;
-                        SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-                        config.width = (size_t)size.sizeValue.width;
-                        config.height = (size_t)size.sizeValue.height;
-                        config.showsCursor = NO;
-                        config.scalesToFit = YES;
-                        config.preservesAspectRatio = YES;
-                        config.ignoreShadowsSingleWindow = YES;
-                        dispatch_group_enter(group);
-                        SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-                        [SCScreenshotManager captureImageWithFilter:filter
-                                                      configuration:config
-                                                  completionHandler:^(CGImageRef image, NSError *captureError) {
-                            (void)captureError;
-                            NSData *png = encodePNG(image);
-                            if (png) {
-                                @synchronized(group) {
-                                    uint32_t header[2] = {window.windowID, (uint32_t)png.length};
-                                    fwrite(header, sizeof header, 1, stdout);
-                                    fwrite(png.bytes, 1, png.length, stdout);
-                                }
+            dispatch_group_t group = dispatch_group_create();
+            dispatch_group_enter(group);
+            [SCShareableContent getShareableContentExcludingDesktopWindows:YES
+                                                       onScreenWindowsOnly:NO
+                                                         completionHandler:^(SCShareableContent *content, NSError *) {
+                for (SCWindow *window in content.windows) {
+                    NSValue *size = wanted[@(window.windowID)];
+                    if (!size) continue;
+                    dispatch_group_enter(group);
+                    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+                    [SCScreenshotManager captureImageWithFilter:filter
+                                                  configuration:previewConfiguration(size.sizeValue)
+                                              completionHandler:^(CGImageRef image, NSError *) {
+                        if (NSData *png = encodePNG(image)) {
+                            @synchronized(group) {
+                                uint32_t header[2] = {window.windowID, (uint32_t)png.length};
+                                fwrite(header, sizeof header, 1, stdout);
+                                fwrite(png.bytes, 1, png.length, stdout);
                             }
-                            dispatch_group_leave(group);
-                        }];
-                    }
-                    dispatch_group_leave(group);
-                }];
-                dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
-            }
+                        }
+                        dispatch_group_leave(group);
+                    }];
+                }
+                dispatch_group_leave(group);
+            }];
+            dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
         }
-        fflush(stdout);
     }
 }
