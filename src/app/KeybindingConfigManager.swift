@@ -3,24 +3,35 @@ import Foundation
 
 final class KeybindingConfigManager: ObservableObject {
     static let shared = KeybindingConfigManager()
+    static let configDirectory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/windowresizer")
 
     @Published var config: KeybindingConfigData {
-        didSet { save() }
+        didSet {
+            if !reloadingFromDisk { save() }
+            WindowResizerService.shared.applyConfig(config)
+        }
     }
 
-    private let configFile = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/windowresizer/config.json")
+    private let configFile = configDirectory.appendingPathComponent("config.json")
+    private var reloadingFromDisk = false
 
     private init() {
-        config = (try? Data(contentsOf: configFile))
-            .flatMap { try? JSONDecoder().decode(KeybindingConfigData.self, from: $0) }
-            ?? .defaults
+        config = KeybindingConfigData.decode(from: try? Data(contentsOf: configFile))
+    }
+
+    func reloadFromDisk() {
+        let loaded = KeybindingConfigData.decode(from: try? Data(contentsOf: configFile))
+        guard loaded != config else { return }
+        reloadingFromDisk = true
+        config = loaded
+        reloadingFromDisk = false
     }
 
     private func save() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try? FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: Self.configDirectory, withIntermediateDirectories: true)
         try? encoder.encode(config).write(to: configFile, options: .atomic)
     }
 
@@ -31,10 +42,7 @@ final class KeybindingConfigManager: ObservableObject {
     }
 
     func takeSnapshot() -> Bool {
-        guard let json = WindowResizerServiceCaptureSnapshot() else { return false }
-        defer { free(json) }
-        guard let windows = try? JSONDecoder().decode([SnapshotWindow].self, from: Data(String(cString: json).utf8)),
-              !windows.isEmpty else {
+        guard let windows = WindowResizerService.shared.captureCurrentSnapshot(), !windows.isEmpty else {
             return false
         }
         config.snapshot = windows
