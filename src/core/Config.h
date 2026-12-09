@@ -33,12 +33,12 @@ struct AppConfig {
     Snapshot snapshot;
 };
 
-static constexpr int kModifierChordKeycode = -1;
-static constexpr CGEventFlags kModifierMask =
+constexpr int kModifierChordKeycode = -1;
+constexpr CGEventFlags kModifierMask =
     kCGEventFlagMaskControl | kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
-static constexpr CGEventFlags kLeftShiftMask = NX_DEVICELSHIFTKEYMASK;
-static constexpr CGEventFlags kRightShiftMask = NX_DEVICERSHIFTKEYMASK;
-static constexpr CGEventFlags kShiftSideMask = kLeftShiftMask | kRightShiftMask;
+constexpr CGEventFlags kLeftShiftMask = NX_DEVICELSHIFTKEYMASK;
+constexpr CGEventFlags kRightShiftMask = NX_DEVICERSHIFTKEYMASK;
+constexpr CGEventFlags kShiftSideMask = kLeftShiftMask | kRightShiftMask;
 
 bool modifiersMatch(CGEventFlags held, CGEventFlags wanted);
 const char *actionName(Action action);

@@ -59,34 +59,22 @@ func testConfigDataBehavior() {
     expect(data.windowPicker?.modifiers == ["control", "shift"])
     expect(data.keybindings["windowPicker"] == nil)
 
-    let snapshot = Snapshot(
-        name: "Snapshot 1",
-        takenAt: Date(timeIntervalSince1970: 1_700_000_000),
-        windows: [
-            SnapshotWindow(
-                app: "com.apple.Terminal",
-                appName: "Terminal",
-                title: "zsh",
-                frame: SnapshotRect(x: 0, y: 25, width: 720, height: 875),
-                display: "main",
-                displayFrame: SnapshotRect(x: 0, y: 25, width: 1440, height: 875)
-            )
-        ]
-    )
-    data.snapshots = [snapshot]
-
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    encoder.dateEncodingStrategy = .iso8601
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
+    data.snapshot = [
+        SnapshotWindow(
+            app: "com.apple.Terminal",
+            appName: "Terminal",
+            title: "zsh",
+            frame: SnapshotRect(x: 0, y: 25, width: 720, height: 875),
+            display: "main",
+            displayFrame: SnapshotRect(x: 0, y: 25, width: 1440, height: 875)
+        )
+    ]
 
     do {
-        let encoded = try encoder.encode(data)
-        let decoded = try decoder.decode(KeybindingConfigData.self, from: encoded)
+        let encoded = try JSONEncoder().encode(data)
+        let decoded = try JSONDecoder().decode(KeybindingConfigData.self, from: encoded)
         expect(decoded.binding(for: .windowPicker).modifiers == ["control", "shift"])
-        expect(decoded.snapshots?.first?.windows.count == 1)
-        expect(decoded.snapshots?.first?.windows.first?.app == "com.apple.Terminal")
+        expect(decoded.snapshot == data.snapshot)
     } catch {
         expect(false, "round-trip: \(error)")
     }

@@ -8,7 +8,7 @@ APP_DIR="${APP_DIR:-$ROOT_DIR/WindowResizer.app}"
 DMG_PATH="${DMG_PATH:-$ROOT_DIR/build/WindowResizer.dmg}"
 
 if [[ ! -d "$APP_DIR" ]]; then
-    echo "App bundle not found at $APP_DIR; run ./scripts/build.sh first." >&2
+    echo "App bundle not found at $APP_DIR; run 'make build' first." >&2
     exit 1
 fi
 

@@ -11,10 +11,7 @@ static constexpr size_t kMaxUndoSteps = 20;
 static constexpr size_t kMaxPickUndoWindows = 12;
 static constexpr size_t kMaxHideAllWindows = 60;
 
-static os_log_t actionsLog() {
-    static os_log_t log = os_log_create("com.windowresizer.app", "actions");
-    return log;
-}
+static const os_log_t kLog = os_log_create("com.windowresizer.app", "actions");
 
 struct HistoryStep {
     std::vector<WindowState> windows;
@@ -189,7 +186,7 @@ static void unhide() {
         anyStillHidden = anyStillHidden || isAppHidden(s.window.pid) || (!s.minimized && isWindowMinimized(s.window));
     }
     if (!anyStillHidden) {
-        os_log(actionsLog(), "Unhide: nothing hidden by the last hide");
+        os_log(kLog, "Unhide: nothing hidden by the last hide");
         NSBeep();
         return;
     }
@@ -226,7 +223,7 @@ static void hideAll() {
     g_lastHide = pushUndo(windows);
     std::set<pid_t> hidden;
     for (const Window& w : windows) {
-        // Minimize Finder windows instead of hiding: macOS immediately unhides Finder when no other app is visible.
+        // macOS unhides Finder as soon as no other app is visible, so minimize its windows instead.
         if (isFinder(w.pid)) {
             minimizeWindow(w);
         } else if (hidden.insert(w.pid).second) {
@@ -248,20 +245,20 @@ static void moveInHistory(std::deque<HistoryStep>& from, std::deque<HistoryStep>
 
         pushBounded(to, captureStep(windows));
         size_t restored = restoreStep(saved);
-        os_log(actionsLog(), "Restored %zu of %zu window(s)", restored, saved.windows.size());
+        os_log(kLog, "Restored %zu of %zu window(s)", restored, saved.windows.size());
         return;
     }
 }
 
 static void restoreSnapshot(const Snapshot& snapshot) {
     if (snapshot.empty()) {
-        os_log(actionsLog(), "Snapshot: none taken yet");
+        os_log(kLog, "Snapshot: none taken yet");
         NSBeep();
         return;
     }
     std::vector<WindowState> targets = snapshotTargets(snapshot);
     if (targets.empty()) {
-        os_log(actionsLog(), "Snapshot: none of its windows are open");
+        os_log(kLog, "Snapshot: none of its windows are open");
         NSBeep();
         return;
     }
@@ -269,11 +266,11 @@ static void restoreSnapshot(const Snapshot& snapshot) {
     for (const auto& t : targets) windows.push_back(t.window);
     pushUndo(windows);
     restoreStep({targets, targets.front().window});
-    os_log(actionsLog(), "Snapshot: placed %zu of %zu windows", targets.size(), snapshot.size());
+    os_log(kLog, "Snapshot: placed %zu of %zu windows", targets.size(), snapshot.size());
 }
 
 void runAction(Action action, const Snapshot& snapshot) {
-    os_log(actionsLog(), "Action: %{public}s", actionName(action));
+    os_log(kLog, "Action: %{public}s", actionName(action));
     switch (action) {
         case Action::ResizeLeft: place(Placement::Left); break;
         case Action::ResizeRight: place(Placement::Right); break;
@@ -308,7 +305,7 @@ void pickWindows(const std::vector<Window>& targets) {
     }
     pushUndo(affected);
     for (const Window& target : targets) {
-        os_log(actionsLog(), "Picker: focusing %{public}@", runningApp(target.pid).localizedName);
+        os_log(kLog, "Picker: focusing %{public}@", runningApp(target.pid).localizedName);
         bringToFront(target);
         if (!waitUntilOnTop(target)) {
             focusWindow(target);

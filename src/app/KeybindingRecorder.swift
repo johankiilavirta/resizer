@@ -73,7 +73,6 @@ struct KeybindingButton: View {
 }
 
 enum ServicePause {
-    // Reference-counted so switching directly from one recorder row to another stays paused.
     private static var activeRecorders = 0
 
     static func recordingChanged(_ recording: Bool) {
@@ -110,6 +109,7 @@ final class KeyCaptureNSView: NSView {
     var modifiersOnly = false
     private var heldChord: NSEvent.ModifierFlags = []
     private var heldShiftSides: UInt64 = 0
+    private var resignKeyObserver: NSObjectProtocol?
 
     var isRecording = false {
         didSet {
@@ -122,8 +122,6 @@ final class KeyCaptureNSView: NSView {
             }
         }
     }
-
-    private var resignKeyObserver: NSObjectProtocol?
 
     override var acceptsFirstResponder: Bool { true }
 

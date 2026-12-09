@@ -7,10 +7,7 @@
 #include "WindowActions.h"
 #include "WindowCarousel.h"
 
-static os_log_t serviceLog() {
-    static os_log_t log = os_log_create("com.windowresizer.app", "service");
-    return log;
-}
+static const os_log_t kLog = os_log_create("com.windowresizer.app", "service");
 
 static constexpr int kDigitKeycodes[9] = {
     kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
@@ -33,7 +30,7 @@ static void requestScreenCaptureIfNeeded() {
     static bool asked = false;
     if (asked || !g_config.pickerEnabled || CGPreflightScreenCaptureAccess()) return;
     asked = true;
-    os_log(serviceLog(), "Requesting Screen Recording permission for window previews");
+    os_log(kLog, "Requesting Screen Recording permission for window previews");
     dispatch_async(dispatch_get_main_queue(), ^{ CGRequestScreenCaptureAccess(); });
 }
 
@@ -42,12 +39,12 @@ static bool pickerModifiersHeld(CGEventFlags flags) {
 }
 
 static OSStatus hotKeyPressed(EventHandlerCallRef, EventRef event, void *) {
-    EventHotKeyID id;
-    GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof id, nullptr, &id);
+    EventHotKeyID hotKey;
+    GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof hotKey, nullptr, &hotKey);
     [g_carousel hide];
-    if (id.id < kDigitHotKeyBase) {
-        runAction((Action)id.id, g_config.snapshot);
-    } else if (Window target = recentWindow((int)(id.id - kDigitHotKeyBase))) {
+    if (hotKey.id < kDigitHotKeyBase) {
+        runAction((Action)hotKey.id, g_config.snapshot);
+    } else if (Window target = recentWindow((int)(hotKey.id - kDigitHotKeyBase))) {
         pickWindows({target});
     } else {
         NSBeep();
@@ -56,26 +53,20 @@ static OSStatus hotKeyPressed(EventHandlerCallRef, EventRef event, void *) {
 }
 
 static void registerHotKeys() {
-    static bool handlerInstalled = false;
-    if (!handlerInstalled) {
-        EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
-        InstallApplicationEventHandler(hotKeyPressed, 1, &spec, nullptr, nullptr);
-        handlerInstalled = true;
-    }
     for (EventHotKeyRef ref : g_hotKeys) UnregisterEventHotKey(ref);
     g_hotKeys.clear();
     if (g_paused) return;
 
-    auto add = [](int keycode, CGEventFlags flags, UInt32 id) {
+    auto add = [](int keycode, CGEventFlags flags, UInt32 hotKeyID) {
         UInt32 mods = (flags & kCGEventFlagMaskControl ? controlKey : 0) |
                       (flags & kCGEventFlagMaskAlternate ? optionKey : 0) |
                       (flags & kCGEventFlagMaskCommand ? cmdKey : 0) |
                       (flags & kCGEventFlagMaskShift ? shiftKey : 0);
         EventHotKeyRef ref = nullptr;
-        if (RegisterEventHotKey(keycode, mods, {'WRsz', id}, GetApplicationEventTarget(), 0, &ref) == noErr) {
+        if (RegisterEventHotKey(keycode, mods, {'WRsz', hotKeyID}, GetApplicationEventTarget(), 0, &ref) == noErr) {
             g_hotKeys.push_back(ref);
         } else {
-            os_log(serviceLog(), "Hotkey conflict: keycode %d modifiers 0x%llx", keycode, (unsigned long long)flags);
+            os_log(kLog, "Hotkey conflict: keycode %d modifiers 0x%llx", keycode, (unsigned long long)flags);
         }
     };
 
@@ -145,7 +136,7 @@ static void pickerVisibilityChanged(BOOL visible) {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         CFRelease(source);
     } else if (!visible && g_pickerTap) {
-        // Defer invalidation so the tap is not destroyed while executing its own callback.
+        // This can run inside the tap's own callback, so invalidate it later.
         CFMachPortRef tap = g_pickerTap;
         g_pickerTap = nullptr;
         CGEventTapEnable(tap, false);
@@ -182,7 +173,7 @@ static void chordModifiersChanged(CGEventFlags flags, double time) {
             }
         }
     }
-    os_log_debug(serviceLog(), "Chord released: 0x%llx (%{public}s)", (unsigned long long)chord,
+    os_log_debug(kLog, "Chord released: 0x%llx (%{public}s)", (unsigned long long)chord,
                  interrupted ? "interrupted" : "unbound");
 }
 
@@ -207,9 +198,8 @@ static void modifiersChanged(NSEvent *event) {
         return;
     }
 
-    auto resizeIt = g_config.keybindings.find(Action::ResizeLeft);
-    CGEventFlags closeMods = resizeIt != g_config.keybindings.end() ? resizeIt->second.modifiers : 0;
-    if (g_pickerKeysReleased && (pickerModifiersHeld(flags) || (closeMods && (mods & closeMods) == closeMods))) {
+    CGEventFlags resizeMods = g_config.keybindings[Action::ResizeLeft].modifiers;
+    if (g_pickerKeysReleased && (pickerModifiersHeld(flags) || (resizeMods && (mods & resizeMods) == resizeMods))) {
         [g_carousel hide];
         g_pickerClosedByChord = true;
     }
@@ -220,7 +210,7 @@ static void startWhenTrusted() {
     if (!AXIsProcessTrusted()) {
         if (!prompted) {
             prompted = true;
-            os_log(serviceLog(), "Waiting for Accessibility permission");
+            os_log(kLog, "Waiting for Accessibility permission");
             AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
         }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kTrustRetryIntervalNs), dispatch_get_main_queue(), ^{
@@ -240,14 +230,10 @@ static void startWhenTrusted() {
     if (NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication]) {
         followApp(front.processIdentifier);
     }
-    os_log(serviceLog(), "WindowResizer started");
+    os_log(kLog, "WindowResizer started");
 }
 
 void WindowResizerServiceStart(void) {
-    static bool started = false;
-    if (started) return;
-    started = true;
-
     if (AXUIElementRef systemWide = AXUIElementCreateSystemWide()) {
         AXUIElementSetMessagingTimeout(systemWide, 1.0);
         CFRelease(systemWide);
@@ -257,6 +243,8 @@ void WindowResizerServiceStart(void) {
     g_carousel.onPick = ^(const std::vector<Window>& windows) { pickWindows(windows); };
     g_carousel.onVisibilityChange = ^(BOOL visible) { pickerVisibilityChanged(visible); };
 
+    EventTypeSpec hotKeyEvent = {kEventClassKeyboard, kEventHotKeyPressed};
+    InstallApplicationEventHandler(hotKeyPressed, 1, &hotKeyEvent, nullptr, nullptr);
     reloadConfig();
     startConfigWatcher(^{ reloadConfig(); });
 
@@ -278,13 +266,9 @@ void WindowResizerServiceSetPaused(bool paused) {
     registerHotKeys();
 }
 
-bool WindowResizerServiceIsAccessibilityTrusted(void) {
-    return AXIsProcessTrusted();
-}
-
 char *WindowResizerServiceCaptureSnapshot(void) {
     if (!AXIsProcessTrusted()) return nullptr;
     NSString *json = captureSnapshotJSON();
-    os_log(serviceLog(), "Snapshot: %{public}s", json ? "taken" : "no windows on screen");
+    os_log(kLog, "Snapshot: %{public}s", json ? "taken" : "no windows on screen");
     return json ? strdup(json.UTF8String) : nullptr;
 }

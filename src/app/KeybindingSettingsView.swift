@@ -1,54 +1,44 @@
 import SwiftUI
 import AppKit
+import ApplicationServices
 import ServiceManagement
 
 struct KeybindingSettingsView: View {
-    @ObservedObject var configManager = KeybindingConfigManager.shared
+    @ObservedObject private var configManager = KeybindingConfigManager.shared
     @State private var showingResetConfirmation = false
-    @State private var accessibilityTrusted = WindowResizerServiceIsAccessibilityTrusted()
+    @State private var accessibilityTrusted = AXIsProcessTrusted()
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         VStack(spacing: 0) {
             headerView
-
-            Divider()
-                .opacity(0.5)
-
+            divider
             if !accessibilityTrusted {
                 accessibilityBanner
-                Divider()
-                    .opacity(0.5)
+                divider
             }
-
             VStack(spacing: 2) {
                 ForEach(KeybindingAction.allCases, id: \.self) { action in
                     KeybindingRow(action: action, configManager: configManager)
                 }
             }
             .padding(.vertical, 8)
-
-            Divider()
-                .opacity(0.5)
-
+            divider
             launchAtLoginRow
-
-            Divider()
-                .opacity(0.5)
-
+            divider
             footerView
         }
         .frame(width: 340)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .onAppear {
-            accessibilityTrusted = WindowResizerServiceIsAccessibilityTrusted()
+            accessibilityTrusted = AXIsProcessTrusted()
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
         .task(id: accessibilityTrusted) {
             while !accessibilityTrusted && !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                accessibilityTrusted = WindowResizerServiceIsAccessibilityTrusted()
+                accessibilityTrusted = AXIsProcessTrusted()
             }
         }
         .confirmationDialog(
@@ -61,6 +51,10 @@ struct KeybindingSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private var divider: some View {
+        Divider().opacity(0.5)
     }
 
     private var headerView: some View {
@@ -233,11 +227,11 @@ struct KeybindingRow: View {
     }
 
     private var snapshotHelp: String {
-        guard let snapshot = configManager.snapshot else {
+        guard let snapshot = configManager.config.snapshot else {
             return "Snapshot the windows on screen now"
         }
         var apps: [String] = []
-        for window in snapshot.windows where !apps.contains(window.appName) {
+        for window in snapshot where !apps.contains(window.appName) {
             apps.append(window.appName)
         }
         return "Snapshot the windows on screen now, replacing this one: \(apps.joined(separator: ", "))"

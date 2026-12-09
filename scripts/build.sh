@@ -25,6 +25,7 @@ SWIFT_SOURCES=(
     src/app/main.swift
     src/app/WindowResizerApp.swift
     src/app/KeybindingConfig.swift
+    src/app/KeybindingConfigManager.swift
     src/app/KeybindingRecorder.swift
     src/app/KeybindingSettingsView.swift
 )
@@ -44,15 +45,15 @@ FRAMEWORKS=(
 sign_app() {
     local app="$1"
     if [[ "$SIGNING_IDENTITY" != "-" ]] && security find-certificate -c "$SIGNING_IDENTITY" >/dev/null 2>&1; then
-        local extra=()
+        local flags=(--force --options runtime)
         if [[ "$SIGNING_IDENTITY" == "Developer ID Application"* ]]; then
-            extra+=(--timestamp)
+            flags+=(--timestamp)
         fi
-        codesign --force --options runtime "${extra[@]}" --sign "$SIGNING_IDENTITY" --identifier "$BUNDLE_ID" "$app"
+        codesign "${flags[@]}" --sign "$SIGNING_IDENTITY" --identifier "$BUNDLE_ID" "$app"
         echo "Signed with \"$SIGNING_IDENTITY\""
     else
         codesign --force --options runtime --sign - --identifier "$BUNDLE_ID" "$app"
-        echo "Ad-hoc signed. Run ./scripts/create-signing-identity.sh once to keep Accessibility permission across rebuilds."
+        echo "Ad-hoc signed. Run 'make sign-identity' once to keep Accessibility permission across rebuilds."
     fi
 }
 

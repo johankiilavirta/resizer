@@ -194,6 +194,7 @@ static void testConfigAndModifiers() {
 
     NSString *json = @"{"
         "\"windowPicker\": {\"enabled\": false, \"modifiers\": [\"control\", \"shift\"]},"
+        "\"snapshot\": [{\"app\": \"com.apple.Terminal\", \"frame\": {\"x\": 0, \"y\": 25, \"width\": 720, \"height\": 875}}],"
         "\"keybindings\": {"
             "\"resizeLeft\": {\"keycode\": 0, \"modifiers\": [\"command\", \"option\"]},"
             "\"hide\": {\"keycode\": 125, \"modifiers\": [\"control\", \"command\"], \"enabled\": false}"
@@ -206,6 +207,8 @@ static void testConfigAndModifiers() {
     EXPECT(custom.keybindings[Action::ResizeLeft].modifiers == (kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate));
     EXPECT(!custom.keybindings[Action::Hide].enabled);
     EXPECT(custom.keybindings[Action::Fullscreen].enabled);
+    EXPECT(custom.snapshot.size() == 1);
+    EXPECT(custom.snapshot[0].bundleID == "com.apple.Terminal");
 }
 
 int main() {

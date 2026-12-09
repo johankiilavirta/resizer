@@ -14,10 +14,7 @@ static constexpr CGFloat kFullscreenRatio = 0.95;
 static constexpr int kWaitPollIterations = 50;
 static constexpr useconds_t kWaitPollIntervalUs = 5000;
 
-static os_log_t libLog() {
-    static os_log_t log = os_log_create("com.windowresizer.app", "windows");
-    return log;
-}
+static const os_log_t kLog = os_log_create("com.windowresizer.app", "windows");
 
 static bool copyBool(AXUIElementRef el, CFStringRef attr) {
     CFTypeRef value = nullptr;
@@ -51,7 +48,6 @@ static bool setAXValue(AXUIElementRef el, CFStringRef attr, AXValueType type, co
     return err == kAXErrorSuccess;
 }
 
-// Accessibility uses top-left origin on the primary display; Cocoa uses bottom-left.
 CGRect flipY(CGRect r, CGFloat primaryScreenHeight) {
     return CGRectMake(r.origin.x, primaryScreenHeight - r.origin.y - r.size.height, r.size.width, r.size.height);
 }
@@ -89,7 +85,7 @@ bool isFramePlaced(CGRect frame, CGRect visible, Placement p) {
     if (visible.size.width <= 0 || visible.size.height <= 0) return false;
     CGRect target = placementFrame(visible, p);
 
-    // Only check screen-border edges so windows with a minimum width/height still match.
+    // Only edges on the screen border must line up, so windows with a minimum size still count as placed.
     CGRect shown = CGRectIntersection(frame, visible);
     if (CGRectIsNull(shown) || shown.size.width <= 0 || shown.size.height <= 0) return false;
     CGRect inside = CGRectIntersection(shown, target);
@@ -112,7 +108,6 @@ bool doesFrameFillScreen(CGRect frame, CGRect visible) {
            frame.size.height >= visible.size.height * kFullscreenRatio;
 }
 
-// Lookup via NSWorkspace's cached list avoids a Launch Services IPC per call.
 NSRunningApplication *runningApp(pid_t pid) {
     for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
         if (app.processIdentifier == pid) return app;
@@ -205,32 +200,7 @@ DisplayInfo displayForWindowFrame(CGRect axFrame) {
     return displayInfo(screenForWindowFrame(axFrame));
 }
 
-bool getWindowInfo(const Window& w, WindowInfo& out) {
-    if (!w) return false;
-    NSArray *values = copyAttributes(w.element.get(), @[
-        (__bridge NSString *)kAXPositionAttribute,
-        (__bridge NSString *)kAXSizeAttribute,
-        (__bridge NSString *)kAXMinimizedAttribute,
-        (__bridge NSString *)kAXTitleAttribute,
-    ]);
-    CGPoint pos;
-    CGSize size;
-    if (!axValue(values[0], (AXValueType)kAXValueCGPointType, &pos) ||
-        !axValue(values[1], (AXValueType)kAXValueCGSizeType, &size)) {
-        return false;
-    }
-    out.frame = CGRectMake(pos.x, pos.y, size.width, size.height);
-    out.minimized = [values[2] isEqual:@YES];
-    out.title = axString(values[3]).UTF8String ?: "";
-    return true;
-}
-
-bool getWindowFrame(const Window& w, CGRect& out) {
-    if (!w) return false;
-    NSArray *values = copyAttributes(w.element.get(), @[
-        (__bridge NSString *)kAXPositionAttribute,
-        (__bridge NSString *)kAXSizeAttribute,
-    ]);
+static bool frameFromValues(NSArray *values, CGRect& out) {
     CGPoint pos;
     CGSize size;
     if (!axValue(values[0], (AXValueType)kAXValueCGPointType, &pos) ||
@@ -239,6 +209,28 @@ bool getWindowFrame(const Window& w, CGRect& out) {
     }
     out = CGRectMake(pos.x, pos.y, size.width, size.height);
     return true;
+}
+
+bool getWindowInfo(const Window& w, WindowInfo& out) {
+    if (!w) return false;
+    NSArray *values = copyAttributes(w.element.get(), @[
+        (__bridge NSString *)kAXPositionAttribute,
+        (__bridge NSString *)kAXSizeAttribute,
+        (__bridge NSString *)kAXMinimizedAttribute,
+        (__bridge NSString *)kAXTitleAttribute,
+    ]);
+    if (!frameFromValues(values, out.frame)) return false;
+    out.minimized = [values[2] isEqual:@YES];
+    out.title = axString(values[3]).UTF8String ?: "";
+    return true;
+}
+
+bool getWindowFrame(const Window& w, CGRect& out) {
+    if (!w) return false;
+    return frameFromValues(copyAttributes(w.element.get(), @[
+        (__bridge NSString *)kAXPositionAttribute,
+        (__bridge NSString *)kAXSizeAttribute,
+    ]), out);
 }
 
 static bool framesMatch(CGRect a, CGRect b) {
@@ -264,7 +256,7 @@ static void unminimize(const Window& w) {
     }
 }
 
-bool setWindowFrame(const Window& w, CGRect frame) {
+static bool setWindowFrame(const Window& w, CGRect frame) {
     if (!w) return false;
     AXUIElementRef win = w.element.get();
 
@@ -276,8 +268,7 @@ bool setWindowFrame(const Window& w, CGRect frame) {
     bool hadEnhanced = app && copyBool(app, enhancedAttr);
     if (hadEnhanced) AXUIElementSetAttributeValue(app, enhancedAttr, kCFBooleanFalse);
 
-    // macOS clamps moves that only fit at the new size (e.g. moving to a smaller display),
-    // so retry once after the resize has been applied.
+    // A move that only fits at the new size gets clamped, so retry once after resizing.
     CGSize size = frame.size;
     CGPoint pos = frame.origin;
     bool posOK = setAXValue(win, kAXPositionAttribute, (AXValueType)kAXValueCGPointType, &pos);
@@ -292,7 +283,7 @@ bool setWindowFrame(const Window& w, CGRect frame) {
     if (app) CFRelease(app);
 
     if (!posOK || !sizeOK) {
-        os_log(libLog(), "Failed to set frame for pid %d (pos: %d, size: %d)", w.pid, posOK, sizeOK);
+        os_log(kLog, "Failed to set frame for pid %d (pos: %d, size: %d)", w.pid, posOK, sizeOK);
     }
     return posOK && sizeOK;
 }
@@ -311,31 +302,30 @@ void focusWindow(const Window& w) {
     AXUIElementPerformAction(w.element.get(), kAXRaiseAction);
 }
 
-bool placeWindow(const Window& w, Placement p) {
-    CGRect current;
-    if (!getWindowFrame(w, current)) return false;
-    NSScreen *screen = screenForWindowFrame(current);
+static bool getFrameAndScreen(const Window& w, CGRect& frame, CGRect& visible) {
+    if (!getWindowFrame(w, frame)) return false;
+    NSScreen *screen = screenForWindowFrame(frame);
     if (!screen) return false;
+    visible = flipY(screen.visibleFrame);
+    return true;
+}
 
-    bool ok = setWindowFrame(w, placementFrame(flipY(screen.visibleFrame), p));
+bool placeWindow(const Window& w, Placement p) {
+    CGRect frame, visible;
+    if (!getFrameAndScreen(w, frame, visible)) return false;
+    bool ok = setWindowFrame(w, placementFrame(visible, p));
     raiseWindow(w);
     return ok;
 }
 
 bool windowIsPlaced(const Window& w, Placement p) {
-    CGRect frame;
-    if (!getWindowFrame(w, frame)) return false;
-    NSScreen *screen = screenForWindowFrame(frame);
-    if (!screen) return false;
-    return isFramePlaced(frame, flipY(screen.visibleFrame), p);
+    CGRect frame, visible;
+    return getFrameAndScreen(w, frame, visible) && isFramePlaced(frame, visible, p);
 }
 
 bool windowFillsScreen(const Window& w) {
-    CGRect frame;
-    if (!getWindowFrame(w, frame)) return false;
-    NSScreen *screen = screenForWindowFrame(frame);
-    if (!screen) return false;
-    return doesFrameFillScreen(frame, flipY(screen.visibleFrame));
+    CGRect frame, visible;
+    return getFrameAndScreen(w, frame, visible) && doesFrameFillScreen(frame, visible);
 }
 
 bool isAppHidden(pid_t pid) {
@@ -343,7 +333,7 @@ bool isAppHidden(pid_t pid) {
     return app && app.isHidden;
 }
 
-// Fallback for apps (e.g. Ghostty) that ignore NSRunningApplication -hide/-unhide.
+// Some apps (e.g. Ghostty) ignore -[NSRunningApplication hide/unhide].
 static bool setHiddenAX(pid_t pid, bool hidden) {
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     if (!app) return false;
@@ -356,7 +346,7 @@ bool hideApp(pid_t pid) {
     NSRunningApplication *app = runningApp(pid);
     if (!app) return false;
     if ([app hide] || setHiddenAX(pid, true)) return true;
-    os_log(libLog(), "Failed to hide %{public}@", app.localizedName);
+    os_log(kLog, "Failed to hide %{public}@", app.localizedName);
     return false;
 }
 
@@ -407,7 +397,6 @@ size_t restoreWindowStates(const std::vector<WindowState>& states) {
     return restored;
 }
 
-// Private HIServices SPI.
 extern "C" AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *identifier);
 
 Window frontmostWindow() {
@@ -418,9 +407,9 @@ Window frontmostWindow() {
 
 CGWindowID windowNumber(const Window& w) {
     if (w.number) return w.number;
-    CGWindowID id = 0;
-    if (!w || _AXUIElementGetWindow(w.element.get(), &id) != kAXErrorSuccess) return 0;
-    return id;
+    CGWindowID number = 0;
+    if (!w || _AXUIElementGetWindow(w.element.get(), &number) != kAXErrorSuccess) return 0;
+    return number;
 }
 
 template <class F> static bool waitFor(F done) {
@@ -432,24 +421,23 @@ template <class F> static bool waitFor(F done) {
 }
 
 bool waitUntilOnTop(const Window& w) {
-    CGWindowID id = windowNumber(w);
-    return id && waitFor([&] {
+    CGWindowID number = windowNumber(w);
+    return number && waitFor([&] {
         std::vector<CGWindowID> ids = onScreenWindowIDs();
-        return !ids.empty() && ids[0] == id;
+        return !ids.empty() && ids[0] == number;
     });
 }
 
 bool bringToFront(const Window& w) {
     if (!isWindowAlive(w)) return false;
     if (isAppHidden(w.pid)) {
-        // Wait for unhidden windows to re-enter the window server before raising,
-        // otherwise they reappear at their previous z-order underneath other windows.
+        // Raising before the window is back on screen leaves it at its old z-order.
         unhideApp(w.pid);
-        CGWindowID id = windowNumber(w);
-        if (id && !isWindowMinimized(w)) {
+        CGWindowID number = windowNumber(w);
+        if (number && !isWindowMinimized(w)) {
             waitFor([&] {
                 std::vector<CGWindowID> ids = onScreenWindowIDs();
-                return std::find(ids.begin(), ids.end(), id) != ids.end();
+                return std::find(ids.begin(), ids.end(), number) != ids.end();
             });
         }
     }
