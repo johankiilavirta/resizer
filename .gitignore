@@ -1,25 +1,8 @@
-# Compiled binaries
-Resizer
-Resizer2
-WindowResizer
-
-# App bundles (build artifacts)
+build/
 *.app/
-
-# macOS
-.DS_Store
 *.dSYM/
-
-# Logs
+.DS_Store
 *.log
-
-# Temporary files
 *.tmp
 *.swp
 *~
-
-# Removed files (no-rm rule)
-_trash/
-
-# Intermediate build files
-build/

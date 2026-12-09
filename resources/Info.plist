@@ -28,5 +28,7 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>WindowResizer uses Screen Recording to show live window previews in the window picker.</string>
 </dict>
 </plist>
