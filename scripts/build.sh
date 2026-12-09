@@ -7,6 +7,7 @@ cd "$ROOT_DIR"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-WindowResizer Local Signing}"
 BUNDLE_ID="com.windowresizer.app"
 MIN_MACOS="13.0"
+VERSION="${VERSION:-}"
 APP_DIR="${APP_DIR:-$ROOT_DIR/WindowResizer.app}"
 BUILD_DIR="$ROOT_DIR/build"
 SDK="$(xcrun --show-sdk-path)"
@@ -35,6 +36,7 @@ FRAMEWORKS=(
     -framework CoreServices
     -framework QuartzCore
     -framework ScreenCaptureKit
+    -framework ServiceManagement
     -framework SwiftUI
     -framework Carbon
 )
@@ -42,7 +44,11 @@ FRAMEWORKS=(
 sign_app() {
     local app="$1"
     if [[ "$SIGNING_IDENTITY" != "-" ]] && security find-certificate -c "$SIGNING_IDENTITY" >/dev/null 2>&1; then
-        codesign --force --options runtime --sign "$SIGNING_IDENTITY" --identifier "$BUNDLE_ID" "$app"
+        local extra=()
+        if [[ "$SIGNING_IDENTITY" == "Developer ID Application"* ]]; then
+            extra+=(--timestamp)
+        fi
+        codesign --force --options runtime "${extra[@]}" --sign "$SIGNING_IDENTITY" --identifier "$BUNDLE_ID" "$app"
         echo "Signed with \"$SIGNING_IDENTITY\""
     else
         codesign --force --options runtime --sign - --identifier "$BUNDLE_ID" "$app"
@@ -88,6 +94,9 @@ done
 lipo -create "${slices[@]}" -output "$APP_DIR/Contents/MacOS/WindowResizer"
 strip -x "$APP_DIR/Contents/MacOS/WindowResizer"
 cp resources/Info.plist "$APP_DIR/Contents/Info.plist"
+if [[ -n "$VERSION" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
+fi
 
 sign_app "$APP_DIR"
 echo "Built $APP_DIR ($(lipo -archs "$APP_DIR/Contents/MacOS/WindowResizer"))"

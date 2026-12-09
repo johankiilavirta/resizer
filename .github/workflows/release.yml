@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish DMG
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test
+        run: make test
+
+      - name: Build & Package
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          export VERSION
+
+          if [[ -n "${APPLE_CERT_P12:-}" ]]; then
+            KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 16)"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+            echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security list-keychains -d user -s "$KEYCHAIN" "$(security default-keychain -d user | tr -d '" ')"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN"
+
+            SIGNING_IDENTITY="$APPLE_SIGNING_IDENTITY" make dmg
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" build/WindowResizer.dmg
+
+            if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+              xcrun notarytool submit build/WindowResizer.dmg \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+              xcrun stapler staple build/WindowResizer.dmg
+            fi
+          else
+            SIGNING_IDENTITY="-" make dmg
+          fi
+
+          (cd build && shasum -a 256 WindowResizer.dmg > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            build/WindowResizer.dmg \
+            build/SHA256SUMS.txt \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

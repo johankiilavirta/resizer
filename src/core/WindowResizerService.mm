@@ -93,7 +93,6 @@ static void registerHotKeys() {
 
 static void reloadConfig() {
     g_config = loadAppConfig();
-    requestScreenCaptureIfNeeded();
     registerHotKeys();
 }
 
@@ -196,6 +195,7 @@ static void modifiersChanged(NSEvent *event) {
     if (!g_carousel.visible) {
         if (mods == 0) g_pickerClosedByChord = false;
         if (pickerModifiersHeld(flags) && !g_pickerClosedByChord) {
+            requestScreenCaptureIfNeeded();
             [g_carousel show];
             g_pickerKeysReleased = false;
         }
@@ -276,6 +276,10 @@ void WindowResizerServiceSetPaused(bool paused) {
     g_paused = paused;
     g_chordHeld = 0;
     registerHotKeys();
+}
+
+bool WindowResizerServiceIsAccessibilityTrusted(void) {
+    return AXIsProcessTrusted();
 }
 
 char *WindowResizerServiceCaptureSnapshot(void) {

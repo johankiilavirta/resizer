@@ -1,7 +1,10 @@
-.PHONY: build test sign-identity clean
+.PHONY: build dmg test sign-identity clean
 
 build:
 	./scripts/build.sh
+
+dmg: build
+	./scripts/package.sh
 
 test:
 	./scripts/test.sh

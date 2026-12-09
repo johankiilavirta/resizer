@@ -1,9 +1,12 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 
 struct KeybindingSettingsView: View {
     @ObservedObject var configManager = KeybindingConfigManager.shared
     @State private var showingResetConfirmation = false
+    @State private var accessibilityTrusted = WindowResizerServiceIsAccessibilityTrusted()
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -11,6 +14,12 @@ struct KeybindingSettingsView: View {
 
             Divider()
                 .opacity(0.5)
+
+            if !accessibilityTrusted {
+                accessibilityBanner
+                Divider()
+                    .opacity(0.5)
+            }
 
             VStack(spacing: 2) {
                 ForEach(KeybindingAction.allCases, id: \.self) { action in
@@ -22,11 +31,26 @@ struct KeybindingSettingsView: View {
             Divider()
                 .opacity(0.5)
 
+            launchAtLoginRow
+
+            Divider()
+                .opacity(0.5)
+
             footerView
         }
         .frame(width: 340)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onAppear {
+            accessibilityTrusted = WindowResizerServiceIsAccessibilityTrusted()
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
+        .task(id: accessibilityTrusted) {
+            while !accessibilityTrusted && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                accessibilityTrusted = WindowResizerServiceIsAccessibilityTrusted()
+            }
+        }
         .confirmationDialog(
             "Reset all keybindings to defaults?",
             isPresented: $showingResetConfirmation,
@@ -56,6 +80,62 @@ struct KeybindingSettingsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    private var accessibilityBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(.orange)
+
+            Text("Accessibility access required")
+                .font(.system(size: 12, weight: .medium))
+
+            Spacer()
+
+            Button("Open Settings") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.orange.opacity(0.1))
+    }
+
+    private var launchAtLoginRow: some View {
+        HStack {
+            Text("Launch at Login")
+                .font(.system(size: 13, weight: .medium))
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { launchAtLogin },
+                set: { setLaunchAtLogin($0) }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            if SMAppService.mainApp.status == .requiresApproval {
+                SMAppService.openSystemSettingsLoginItems()
+            }
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     private var footerView: some View {

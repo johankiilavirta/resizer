@@ -8,6 +8,7 @@ extern "C" {
 
 void WindowResizerServiceStart(void);
 void WindowResizerServiceSetPaused(bool paused);
+bool WindowResizerServiceIsAccessibilityTrusted(void);
 char *WindowResizerServiceCaptureSnapshot(void);
 void WindowResizerRunPreviewHelper(int argc, const char *const *argv);
 
