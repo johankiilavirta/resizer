@@ -1,4 +1,4 @@
-# WindowResizer
+<h1><img src="resources/AppIcon.png" alt="WindowResizer" width="40" height="40" align="absmiddle" />&nbsp;WindowResizer</h1>
 
 ## Demo
 
