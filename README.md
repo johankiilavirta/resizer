@@ -6,7 +6,9 @@
 
 ## Download
 
-TODO
+[**Download WindowResizer for Mac**](https://github.com/johankiilavirta/resizer/releases/latest/download/WindowResizer.dmg)
+
+Open the download and drag WindowResizer onto Applications. Requires macOS 13 or later.
 
 ## Features
 

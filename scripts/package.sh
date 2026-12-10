@@ -17,6 +17,9 @@ trap 'rm -rf "$STAGE"' EXIT
 
 cp -R "$APP_DIR" "$STAGE/WindowResizer.app"
 ln -s /Applications "$STAGE/Applications"
+mkdir "$STAGE/.background"
+cp resources/dmg/background.png "$STAGE/.background/background.png"
+cp resources/dmg/DS_Store "$STAGE/.DS_Store"
 
 mkdir -p "$(dirname "$DMG_PATH")"
 hdiutil create -volname "WindowResizer" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
