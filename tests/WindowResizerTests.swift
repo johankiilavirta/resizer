@@ -539,15 +539,25 @@ func testDragSnapPlacement() {
     expect(zone(1440, 450) == .right, "the far edge counts")
     expect(zone(0, 10) == .topLeft)
     expect(zone(30, 30) == .topLeft, "diagonal into the corner without touching an edge")
-    expect(zone(75, 0) == .topLeft)
-    expect(zone(0, 100) == .left)
+    expect(zone(75, 0) == .full, "past the corner along the top")
+    expect(zone(0, 100) == .topLeft, "upper quarter of the left edge")
+    expect(zone(0, 450) == .left)
+    expect(zone(0, 700) == .bottomLeft, "lower quarter of the left edge")
+    expect(zone(5, 800) == .bottomLeft)
+    expect(zone(1435, 120) == .topRight)
+    expect(zone(1435, 780) == .bottomRight)
+    expect(zone(0, 300) == .left, "just below the upper band")
     expect(zone(1430, 20) == .topRight)
     expect(zone(5, 880) == .bottomLeft)
-    expect(zone(50, 850) == .bottomLeft, "diagonal into the bottom corner")
+    expect(zone(30, 870) == .bottomLeft, "diagonal into the bottom corner")
     expect(zone(1400, 880) == .bottomRight)
     expect(zone(720, 0) == .full, "top middle is the full screen")
     expect(zone(300, 8) == .full)
     expect(zone(300, 20) == nil, "below the top strip")
+    expect(zone(300, 120) == nil, "cursor well down from the top never means full screen")
+    expect(zone(40, 5) == .topLeft, "top edge near the corner")
+    expect(zone(1420, 5) == .topRight)
+    expect(zone(40, 899) == .bottomLeft, "bottom edge near the corner")
     expect(zone(720, 899.5) == nil, "bottom middle does nothing")
     expect(zone(300, 450) == nil, "away from edges")
     expect(zone(-50, 450) == nil, "outside the screen")
@@ -556,8 +566,8 @@ func testDragSnapPlacement() {
     expect(zone(15, 450) == nil, "outside the strip")
     expect(zone(25, 450, current: .left) == .left, "sticky once active")
     expect(zone(40, 450, current: .left) == nil, "released once well clear")
-    expect(zone(100, 100, current: .topLeft) == .topLeft, "sticky corner")
-    expect(zone(100, 100) == nil)
+    expect(zone(60, 60, current: .topLeft) == .topLeft, "sticky corner")
+    expect(zone(60, 60) == nil)
     expect(zone(500, 20, current: .full) == .full, "sticky full screen")
 
     let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -571,33 +581,23 @@ func testDragSnapPlacement() {
     expect(zone(0, 300, on: primary, beside: secondary) == .left)
 }
 
-func testWindowDragPlacement() {
+func testWindowOffScreenDrag() {
+    let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
-    let middle = CGPoint(x: 700, y: 400)
-    func zone(_ window: CGRect, cursor: CGPoint = CGPoint(x: 700, y: 400), current: Placement? = nil) -> Placement? {
-        windowDragPlacement(window: window, cursor: cursor, visible: visible, current: current)
+    func zone(_ window: CGRect, _ x: CGFloat, _ y: CGFloat, current: Placement? = nil) -> Placement? {
+        dragSnapPlacement(cursor: CGPoint(x: x, y: y), screen: screen, current: current, window: window, visible: visible)
     }
 
-    expect(zone(CGRect(x: -300, y: 200, width: 800, height: 600)) == .left, "over a third off the left")
-    expect(zone(CGRect(x: -100, y: 200, width: 800, height: 600)) == nil, "only a little off")
-    expect(zone(CGRect(x: 1100, y: 200, width: 800, height: 600)) == .right)
-    expect(zone(CGRect(x: 100, y: 200, width: 800, height: 600), cursor: middle) == nil, "fully on screen")
-
-    expect(zone(CGRect(x: -300, y: 25, width: 800, height: 600), cursor: CGPoint(x: 100, y: 10)) == .topLeft, "off the side and pinned to the top")
-    expect(zone(CGRect(x: 1100, y: 25, width: 800, height: 600), cursor: CGPoint(x: 1300, y: 10)) == .topRight)
-    expect(zone(CGRect(x: -300, y: 600, width: 800, height: 600)) == .bottomLeft, "off the side and the bottom")
-    expect(zone(CGRect(x: 1100, y: 600, width: 800, height: 600)) == .bottomRight)
-    expect(zone(CGRect(x: 100, y: 600, width: 800, height: 600)) == nil, "off the bottom alone does nothing")
-
-    expect(zone(CGRect(x: 320, y: 25, width: 800, height: 600), cursor: CGPoint(x: 700, y: 5)) == .full, "pinned to the top with the cursor pushing up")
-    expect(zone(CGRect(x: 320, y: 25, width: 800, height: 600), cursor: CGPoint(x: 700, y: 300)) == nil, "at the top but the cursor is not")
-    expect(zone(CGRect(x: 320, y: 200, width: 800, height: 600), cursor: CGPoint(x: 700, y: 5)) == nil, "cursor up but the window is not pinned")
-
-    expect(zone(CGRect(x: -190, y: 200, width: 800, height: 600), current: .left) == .left, "sticky once active")
-    expect(zone(CGRect(x: -190, y: 200, width: 800, height: 600)) == nil)
-
-    let neighbor = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
-    expect(windowDragPlacement(window: CGRect(x: -300, y: 200, width: 800, height: 600), cursor: middle, visible: visible, neighbors: [neighbor]) == nil, "toward another display never snaps")
+    expect(zone(CGRect(x: -400, y: 200, width: 800, height: 600), 100, 450) == .left, "half off the left, cursor still inside")
+    expect(zone(CGRect(x: -100, y: 200, width: 800, height: 600), 100, 450) == nil, "only a little off")
+    expect(zone(CGRect(x: 1100, y: 200, width: 800, height: 600), 1300, 450) == .right)
+    expect(zone(CGRect(x: 100, y: 200, width: 800, height: 600), 400, 450) == nil, "fully on screen")
+    expect(zone(CGRect(x: -400, y: 25, width: 800, height: 600), 150, 150) == .left, "high cursor with the window off the side is a half, not a quadrant")
+    expect(zone(CGRect(x: -400, y: 25, width: 800, height: 600), 150, 300) == .left, "window top at the menu bar never means full screen")
+    expect(zone(CGRect(x: 320, y: 25, width: 800, height: 600), 700, 300) == nil, "window at the top alone does nothing")
+    expect(zone(CGRect(x: -400, y: 200, width: 800, height: 600), 150, 450, current: .left) == .left)
+    expect(zone(CGRect(x: -250, y: 200, width: 800, height: 600), 300, 450, current: .left) == .left, "sticky once active")
+    expect(zone(CGRect(x: -250, y: 200, width: 800, height: 600), 300, 450) == nil)
 }
 
 func testTilingPreferences() {
@@ -649,7 +649,7 @@ enum WindowResizerTests {
         testQuadrantPlacements()
         testVisibilityOrdering()
         testDragSnapPlacement()
-        testWindowDragPlacement()
+        testWindowOffScreenDrag()
         testTilingPreferences()
         testOcclusion()
         testSnapshotDisplayMapping()

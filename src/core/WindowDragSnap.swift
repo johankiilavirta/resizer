@@ -200,11 +200,9 @@ final class WindowDragSnap {
         let screenFrame = flipY(screen.frame, primaryScreenHeight: primaryHeight)
         let neighbors = NSScreen.screens.filter { $0 != screen }.map { flipY($0.frame, primaryScreenHeight: primaryHeight) }
         let visible = flipY(screen.visibleFrame, primaryScreenHeight: primaryHeight)
-        let byWindow = session.windowFrame.flatMap {
-            windowDragPlacement(window: $0, cursor: cursor, visible: visible, neighbors: neighbors, current: session.placement)
-        }
-        let byCursor = dragSnapPlacement(cursor: cursor, screen: screenFrame, neighbors: neighbors, current: session.placement)
-        guard let placement = byWindow ?? byCursor else {
+        let byCursor = dragSnapPlacement(cursor: cursor, screen: screenFrame, neighbors: neighbors, current: session.placement,
+                                         window: session.windowFrame, visible: visible)
+        guard let placement = byCursor else {
             hideTarget(session)
             return
         }
