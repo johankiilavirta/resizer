@@ -5,6 +5,7 @@ import Foundation
 // Usage: swift scripts/make-icons.swift [resources_dir]
 // Generates:
 //   - <resources_dir>/AppIcon.icns        (full macOS iconset via iconutil)
+//   - <resources_dir>/AppIcon.png         (256x256 PNG for README / web)
 //   - <resources_dir>/MenuBarIcon.png     (20x16 @1x monochrome template)
 //   - <resources_dir>/MenuBarIcon@2x.png  (40x32 @2x monochrome template)
 
@@ -359,6 +360,13 @@ iconutil.waitUntilExit()
 guard iconutil.terminationStatus == 0 else {
     fatalError("iconutil failed with status \(iconutil.terminationStatus)")
 }
+
+// MARK: - Generate README / Web AppIcon.png (256x256 Retina)
+
+let readmeIcon = makeBitmap(pixelsWide: 256, pixelsHigh: 256) { ctx, w, _ in
+    drawAppIcon(in: ctx, size: w)
+}
+try savePNG(readmeIcon, to: "\(resourcesDir)/AppIcon.png")
 
 // MARK: - Generate Menu Bar Template PNGs (1x and 2x)
 
