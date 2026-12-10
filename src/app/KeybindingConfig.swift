@@ -23,15 +23,15 @@ struct Keybinding: Codable, Equatable {
         let command = CGEventFlags.maskCommand.rawValue
         let shift = CGEventFlags.maskShift.rawValue
         return [
-            "control": (control, "^"),
-            "ctrl": (control, "^"),
-            "option": (option, "Opt"),
-            "alt": (option, "Opt"),
-            "command": (command, "Cmd"),
-            "cmd": (command, "Cmd"),
-            "shift": (shift, "Shift"),
-            "leftshift": (shift | leftShiftMask, "L Shift"),
-            "rightshift": (shift | rightShiftMask, "R Shift"),
+            "control": (control, "⌃"),
+            "ctrl": (control, "⌃"),
+            "option": (option, "⌥"),
+            "alt": (option, "⌥"),
+            "command": (command, "⌘"),
+            "cmd": (command, "⌘"),
+            "shift": (shift, "⇧"),
+            "leftshift": (shift | leftShiftMask, "L⇧"),
+            "rightshift": (shift | rightShiftMask, "R⇧"),
         ]
     }()
 
@@ -75,8 +75,8 @@ struct Keybinding: Codable, Equatable {
     }
 
     private static let namedKeys: [Int: String] = [
-        kVK_LeftArrow: "Left", kVK_RightArrow: "Right", kVK_UpArrow: "Up", kVK_DownArrow: "Down",
-        kVK_Return: "Enter", kVK_Space: "Space", kVK_Tab: "Tab", kVK_Delete: "Delete", kVK_Escape: "Esc",
+        kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
+        kVK_Return: "↩", kVK_Space: "Space", kVK_Tab: "⇥", kVK_Delete: "⌫", kVK_Escape: "⎋",
         kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6",
         kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12",
     ]
@@ -128,6 +128,13 @@ enum KeybindingAction: String, CaseIterable {
     var isModifierChord: Bool {
         self == .windowPicker || self == .restoreSnapshot
     }
+
+    static let groups: [(title: String, actions: [KeybindingAction])] = [
+        ("Snap", [.resizeLeft, .resizeRight, .splitSideBySide, .splitStacked, .fullscreen]),
+        ("Hide", [.hide, .unhide, .hideAll]),
+        ("History", [.undo, .redo]),
+        ("Carousel", [.windowPicker, .restoreSnapshot]),
+    ]
 
     var displayName: String { spec.name }
     var icon: String { spec.icon }

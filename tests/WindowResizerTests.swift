@@ -463,13 +463,16 @@ func testShortcutEquality() {
 
 func testKeyCaps() {
     let chord = Keybinding(keycode: Keybinding.modifierChordKeycode, modifiers: ["control", "option", "leftShift"])
-    expect(chord.keyCaps == ["^", "Opt", "L Shift"])
+    expect(chord.keyCaps == ["⌃", "⌥", "L⇧"])
 
     let arrow = Keybinding(keycode: kVK_LeftArrow, modifiers: ["control", "command"])
-    expect(arrow.keyCaps == ["^", "Cmd", "Left"])
+    expect(arrow.keyCaps == ["⌃", "⌘", "←"])
 
     let shiftedAngle = Keybinding(keycode: kVK_ANSI_Comma, modifiers: ["control", "shift"])
-    expect(!shiftedAngle.keyCaps.contains("Shift"))
+    expect(!shiftedAngle.keyCaps.contains("⇧"))
+
+    let grouped = KeybindingAction.groups.flatMap(\.actions)
+    expect(grouped.count == KeybindingAction.allCases.count && Set(grouped) == Set(KeybindingAction.allCases), "every action is in exactly one group")
 }
 
 func testConfigDataBehavior() {

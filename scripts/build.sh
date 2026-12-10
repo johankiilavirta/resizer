@@ -78,6 +78,9 @@ done
 lipo -create "${slices[@]}" -output "$APP_DIR/Contents/MacOS/WindowResizer"
 strip -x "$APP_DIR/Contents/MacOS/WindowResizer"
 cp resources/Info.plist "$APP_DIR/Contents/Info.plist"
+cp resources/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+cp resources/MenuBarIcon.png "$APP_DIR/Contents/Resources/MenuBarIcon.png"
+cp resources/MenuBarIcon@2x.png "$APP_DIR/Contents/Resources/MenuBarIcon@2x.png"
 if [[ -n "$VERSION" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
 fi

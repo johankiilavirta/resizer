@@ -1,13 +1,84 @@
 import SwiftUI
 import AppKit
 import ApplicationServices
-import ServiceManagement
+
+enum AppAppearance: String {
+    case system, light, dark
+
+    var next: AppAppearance {
+        switch self {
+        case .system: return .light
+        case .light: return .dark
+        case .dark: return .system
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+private struct WindowAppearanceBinder: NSViewRepresentable {
+    let appearance: NSAppearance?
+
+    func makeNSView(context: Context) -> AppearanceView {
+        let view = AppearanceView()
+        view.targetAppearance = appearance
+        return view
+    }
+
+    func updateNSView(_ nsView: AppearanceView, context: Context) {
+        nsView.targetAppearance = appearance
+        nsView.apply()
+    }
+
+    final class AppearanceView: NSView {
+        var targetAppearance: NSAppearance?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            window?.appearance = targetAppearance
+        }
+    }
+}
 
 struct KeybindingSettingsView: View {
     @ObservedObject private var configManager = KeybindingConfigManager.shared
+    @AppStorage("appAppearance") private var appearance: AppAppearance = .system
     @State private var showingResetConfirmation = false
     @State private var accessibilityTrusted = AXIsProcessTrusted()
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,23 +88,29 @@ struct KeybindingSettingsView: View {
                 accessibilityBanner
                 divider
             }
-            VStack(spacing: 2) {
-                ForEach(KeybindingAction.allCases, id: \.self) { action in
-                    KeybindingRow(action: action, configManager: configManager)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(KeybindingAction.groups, id: \.title) { group in
+                    Text(group.title.uppercased())
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 2)
+                    ForEach(group.actions, id: \.self) { action in
+                        KeybindingRow(action: action, configManager: configManager)
+                    }
                 }
             }
-            .padding(.vertical, 8)
-            divider
-            launchAtLoginRow
-            divider
-            footerView
+            .padding(.bottom, 10)
         }
         .frame(width: 340)
-        .background(.ultraThinMaterial)
+        .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .preferredColorScheme(appearance.colorScheme)
+        .background(WindowAppearanceBinder(appearance: appearance.nsAppearance))
         .onAppear {
             accessibilityTrusted = AXIsProcessTrusted()
-            launchAtLogin = SMAppService.mainApp.status == .enabled
         }
         .task(id: accessibilityTrusted) {
             while !accessibilityTrusted && !Task.isCancelled {
@@ -58,19 +135,49 @@ struct KeybindingSettingsView: View {
     }
 
     private var headerView: some View {
-        HStack {
-            Image(systemName: "rectangle.split.2x1")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.tint)
+        HStack(spacing: 8) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 22, height: 22)
 
             Text("WindowResizer")
                 .font(.system(size: 15, weight: .semibold))
 
             Spacer()
 
-            Text("Keybindings")
-                .font(.system(size: 12, weight: .medium))
+            HStack(spacing: 2) {
+                Button { appearance = appearance.next } label: {
+                    Image(systemName: appearance.icon)
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .help("Appearance: \(appearance.label) (click for \(appearance.next.label))")
+
+                Button { showingResetConfirmation = true } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Reset all keybindings to defaults")
+
+                Button { NSApp.terminate(nil) } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Quit WindowResizer (⌘Q)")
+                .keyboardShortcut("q")
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -99,57 +206,6 @@ struct KeybindingSettingsView: View {
         .padding(.vertical, 10)
         .background(Color.orange.opacity(0.1))
     }
-
-    private var launchAtLoginRow: some View {
-        HStack {
-            Text("Launch at Login")
-                .font(.system(size: 13, weight: .medium))
-            Spacer()
-            Toggle("", isOn: Binding(
-                get: { launchAtLogin },
-                set: { setLaunchAtLogin($0) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    private func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            if SMAppService.mainApp.status == .requiresApproval {
-                SMAppService.openSystemSettingsLoginItems()
-            }
-        }
-        launchAtLogin = SMAppService.mainApp.status == .enabled
-    }
-
-    private var footerView: some View {
-        HStack {
-            footerButton("Reset", "arrow.counterclockwise") { showingResetConfirmation = true }
-            Spacer()
-            footerButton("Quit", "power") { NSApp.terminate(nil) }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    private func footerButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-    }
 }
 
 struct KeybindingRow: View {
@@ -172,7 +228,7 @@ struct KeybindingRow: View {
             HStack(spacing: 12) {
                 Image(systemName: action.icon)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(isEnabled ? .secondary : .tertiary)
+                    .foregroundStyle(isEnabled ? .primary : .tertiary)
                     .frame(width: 24)
 
                 Text(action.displayName)
@@ -208,9 +264,9 @@ struct KeybindingRow: View {
             )
             .opacity(isEnabled || isRecording ? 1 : 0.4)
         }
-        .frame(minHeight: 28)
+        .frame(minHeight: 24)
         .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .padding(.vertical, 3)
         .background(
             RoundedRectangle(cornerRadius: 8)
                 .fill(isRecording ? Color.accentColor.opacity(0.1) : Color.clear)

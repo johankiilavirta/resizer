@@ -1,4 +1,4 @@
-.PHONY: build dmg test sign-identity clean
+.PHONY: build dmg test icons sign-identity clean
 
 build:
 	./scripts/build.sh
@@ -8,6 +8,9 @@ dmg: build
 
 test:
 	./scripts/test.sh
+
+icons:
+	swift scripts/make-icons.swift resources
 
 sign-identity:
 	./scripts/create-signing-identity.sh

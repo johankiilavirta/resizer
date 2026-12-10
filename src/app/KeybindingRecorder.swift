@@ -64,9 +64,10 @@ struct KeybindingButton: View {
 
     private func keyCap(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .frame(minWidth: 16)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
             .background(.quaternary)
             .clipShape(RoundedRectangle(cornerRadius: 4))
     }
