@@ -37,7 +37,7 @@ final class WindowResizerService {
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 1.0)
 
-        carousel.onPick = { windows in WindowActions.shared.pickWindows(windows) }
+        carousel.onPick = { picks in WindowActions.shared.pickWindows(picks) }
         carousel.onVisibilityChange = { [weak self] visible in self?.pickerVisibilityChanged(visible) }
 
         var hotKeyEvent = EventTypeSpec(
@@ -116,6 +116,10 @@ final class WindowResizerService {
         ) == noErr else {
             return noErr
         }
+        if carousel.isVisible, (kDigitHotKeyBase + 1)...(kDigitHotKeyBase + 4) ~= hotKey.id {
+            carousel.assignQuadrant(Int(hotKey.id - kDigitHotKeyBase), held: false)
+            return noErr
+        }
         carousel.hide()
         if hotKey.id < kDigitHotKeyBase {
             let index = Int(hotKey.id) - 1
@@ -176,6 +180,12 @@ final class WindowResizerService {
         case kVK_Space:
             if !autorepeat { carousel.toggleMark() }
             return true
+        case kVK_ANSI_A: carousel.assignPlacement(.left, held: autorepeat); return true
+        case kVK_ANSI_D: carousel.assignPlacement(.right, held: autorepeat); return true
+        case kVK_ANSI_1: carousel.assignQuadrant(1, held: autorepeat); return true
+        case kVK_ANSI_2: carousel.assignQuadrant(2, held: autorepeat); return true
+        case kVK_ANSI_3: carousel.assignQuadrant(3, held: autorepeat); return true
+        case kVK_ANSI_4: carousel.assignQuadrant(4, held: autorepeat); return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if !autorepeat { carousel.confirm() }
             return true

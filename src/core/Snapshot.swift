@@ -42,17 +42,27 @@ func isFrameCovered(_ frame: CGRect, inFront: [CGRect], screens: [DisplayInfo]) 
 }
 
 func captureSnapshot() -> [SnapshotWindow] {
+    let onScreen = onScreenWindowsFrontToBack(limit: kMaxOnScreenWindows)
+    var byPid: [pid_t: [Int]] = [:]
+    for (idx, w) in onScreen.enumerated() {
+        byPid[w.pid, default: []].append(idx)
+    }
+    var infos = Array<WindowInfo?>(repeating: nil, count: onScreen.count)
+    for group in parallelMap(Array(byPid.values), { indices in indices.map { ($0, getWindowInfo(onScreen[$0])) } }) {
+        for (idx, info) in group { infos[idx] = info }
+    }
+
     var windows: [SnapshotWindow] = []
     let screens = displays()
     var inFront: [CGRect] = []
-    for w in onScreenWindowsFrontToBack(limit: kMaxOnScreenWindows) {
+    for (idx, w) in onScreen.enumerated() {
         if windows.count >= kMaxSnapshotWindows { break }
-        let app = runningApp(w.pid)
-        guard let info = getWindowInfo(w) else { continue }
+        guard let info = infos[idx] else { continue }
         let covered = isFrameCovered(info.frame, inFront: inFront, screens: screens)
         inFront.append(info.frame)
+        let app = runningApp(w.pid)
         guard let bundleID = app?.bundleIdentifier, !covered else { continue }
-        let display = displayForWindowFrame(info.frame)
+        let display = displayForWindowFrame(info.frame, in: screens)
         windows.append(SnapshotWindow(
             app: bundleID,
             appName: app?.localizedName ?? bundleID,
