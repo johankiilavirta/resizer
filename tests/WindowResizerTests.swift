@@ -527,6 +527,99 @@ func testQuadrantPlacements() {
     expect(!isFramePlaced(CGRect(x: 0, y: 25, width: 720, height: 437), visible: v, placement: .bottomLeft))
 }
 
+func testDragSnapPlacement() {
+    let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    func zone(_ x: CGFloat, _ y: CGFloat, current: Placement? = nil) -> Placement? {
+        dragSnapPlacement(cursor: CGPoint(x: x, y: y), screen: screen, current: current)
+    }
+
+    expect(zone(0, 450) == .left)
+    expect(zone(10, 450) == .left, "near the edge, not on it")
+    expect(zone(1439.5, 450) == .right)
+    expect(zone(1440, 450) == .right, "the far edge counts")
+    expect(zone(0, 10) == .topLeft)
+    expect(zone(30, 30) == .topLeft, "diagonal into the corner without touching an edge")
+    expect(zone(75, 0) == .topLeft)
+    expect(zone(0, 100) == .left)
+    expect(zone(1430, 20) == .topRight)
+    expect(zone(5, 880) == .bottomLeft)
+    expect(zone(50, 850) == .bottomLeft, "diagonal into the bottom corner")
+    expect(zone(1400, 880) == .bottomRight)
+    expect(zone(720, 0) == .full, "top middle is the full screen")
+    expect(zone(300, 8) == .full)
+    expect(zone(300, 20) == nil, "below the top strip")
+    expect(zone(720, 899.5) == nil, "bottom middle does nothing")
+    expect(zone(300, 450) == nil, "away from edges")
+    expect(zone(-50, 450) == nil, "outside the screen")
+
+    expect(zone(12, 450) == .left)
+    expect(zone(15, 450) == nil, "outside the strip")
+    expect(zone(25, 450, current: .left) == .left, "sticky once active")
+    expect(zone(40, 450, current: .left) == nil, "released once well clear")
+    expect(zone(100, 100, current: .topLeft) == .topLeft, "sticky corner")
+    expect(zone(100, 100) == nil)
+    expect(zone(500, 20, current: .full) == .full, "sticky full screen")
+
+    let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let secondary = CGRect(x: 1440, y: -200, width: 1920, height: 1080)
+    func zone(_ x: CGFloat, _ y: CGFloat, on frame: CGRect, beside other: CGRect) -> Placement? {
+        dragSnapPlacement(cursor: CGPoint(x: x, y: y), screen: frame, neighbors: [other])
+    }
+    expect(zone(1440, 300, on: secondary, beside: primary) == nil, "shared edge never snaps")
+    expect(zone(1439.5, 300, on: primary, beside: secondary) == nil, "shared edge never snaps")
+    expect(zone(3359.5, 300, on: secondary, beside: primary) == .right, "outer edge still snaps")
+    expect(zone(0, 300, on: primary, beside: secondary) == .left)
+}
+
+func testWindowDragPlacement() {
+    let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let middle = CGPoint(x: 700, y: 400)
+    func zone(_ window: CGRect, cursor: CGPoint = CGPoint(x: 700, y: 400), current: Placement? = nil) -> Placement? {
+        windowDragPlacement(window: window, cursor: cursor, visible: visible, current: current)
+    }
+
+    expect(zone(CGRect(x: -300, y: 200, width: 800, height: 600)) == .left, "over a third off the left")
+    expect(zone(CGRect(x: -100, y: 200, width: 800, height: 600)) == nil, "only a little off")
+    expect(zone(CGRect(x: 1100, y: 200, width: 800, height: 600)) == .right)
+    expect(zone(CGRect(x: 100, y: 200, width: 800, height: 600), cursor: middle) == nil, "fully on screen")
+
+    expect(zone(CGRect(x: -300, y: 25, width: 800, height: 600), cursor: CGPoint(x: 100, y: 10)) == .topLeft, "off the side and pinned to the top")
+    expect(zone(CGRect(x: 1100, y: 25, width: 800, height: 600), cursor: CGPoint(x: 1300, y: 10)) == .topRight)
+    expect(zone(CGRect(x: -300, y: 600, width: 800, height: 600)) == .bottomLeft, "off the side and the bottom")
+    expect(zone(CGRect(x: 1100, y: 600, width: 800, height: 600)) == .bottomRight)
+    expect(zone(CGRect(x: 100, y: 600, width: 800, height: 600)) == nil, "off the bottom alone does nothing")
+
+    expect(zone(CGRect(x: 320, y: 25, width: 800, height: 600), cursor: CGPoint(x: 700, y: 5)) == .full, "pinned to the top with the cursor pushing up")
+    expect(zone(CGRect(x: 320, y: 25, width: 800, height: 600), cursor: CGPoint(x: 700, y: 300)) == nil, "at the top but the cursor is not")
+    expect(zone(CGRect(x: 320, y: 200, width: 800, height: 600), cursor: CGPoint(x: 700, y: 5)) == nil, "cursor up but the window is not pinned")
+
+    expect(zone(CGRect(x: -190, y: 200, width: 800, height: 600), current: .left) == .left, "sticky once active")
+    expect(zone(CGRect(x: -190, y: 200, width: 800, height: 600)) == nil)
+
+    let neighbor = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+    expect(windowDragPlacement(window: CGRect(x: -300, y: 200, width: 800, height: 600), cursor: middle, visible: visible, neighbors: [neighbor]) == nil, "toward another display never snaps")
+}
+
+func testTilingPreferences() {
+    let tiling = TilingPreferences(domain: "com.windowresizer.tests.tiling" as CFString)
+    let keys = TilingPreferences.keys
+    tiling.restore([:])
+    expect(tiling.capture().isEmpty, "starts unset")
+
+    tiling.restore([keys[0]: true, keys[1]: false])
+    let original = tiling.capture()
+    expect(original == [keys[0]: true, keys[1]: false], "captures only what is set")
+
+    tiling.disable()
+    expect(tiling.capture() == Dictionary(uniqueKeysWithValues: keys.map { ($0, false) }), "all off")
+
+    tiling.restore(original)
+    expect(tiling.capture() == original, "restored exactly, unset keys stay unset")
+
+    tiling.restore([:])
+    expect(tiling.capture().isEmpty, "cleaned up")
+}
+
 func testVisibilityOrdering() {
     let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
     let topLeft = placementFrame(visible: screen, placement: .topLeft)
@@ -555,6 +648,9 @@ enum WindowResizerTests {
         testPlacementDetection()
         testQuadrantPlacements()
         testVisibilityOrdering()
+        testDragSnapPlacement()
+        testWindowDragPlacement()
+        testTilingPreferences()
         testOcclusion()
         testSnapshotDisplayMapping()
         testSnapshotMatching()
