@@ -27,6 +27,7 @@ private struct CarouselWindow {
     let screen: CGRect
     let minimized: Bool
     var mark: Int = 0
+    var placement: Placement?
 }
 
 private struct CarouselApp {
@@ -92,26 +93,41 @@ private func fittedCardSize(screen: CGSize, scale: CGFloat) -> CGSize {
     return CGSize(width: round(w * scale), height: round(h * scale))
 }
 
-private func windowRectOnCard(_ w: CarouselWindow, card: NSSize) -> NSRect {
-    let s = w.screen
-    guard s.width > 0, s.height > 0, w.frame.width > 0, w.frame.height > 0 else {
+private func rectOnCard(_ frame: CGRect, screen s: CGRect, card: NSSize) -> NSRect {
+    guard s.width > 0, s.height > 0, frame.width > 0, frame.height > 0 else {
         return NSRect(origin: .zero, size: card)
     }
     let sx = card.width / s.width
     let sy = card.height / s.height
-    let width = max(round(w.frame.width * sx), 8)
-    let height = max(round(w.frame.height * sy), 6)
-    let top = round((w.frame.origin.y - s.origin.y) * sy)
+    let width = max(round(frame.width * sx), 8)
+    let height = max(round(frame.height * sy), 6)
+    let top = round((frame.origin.y - s.origin.y) * sy)
     return NSRect(
-        x: round((w.frame.origin.x - s.origin.x) * sx),
+        x: round((frame.origin.x - s.origin.x) * sx),
         y: card.height - top - height,
         width: width,
         height: height
     )
 }
 
+private func windowRectOnCard(_ w: CarouselWindow, card: NSSize) -> NSRect {
+    rectOnCard(w.frame, screen: w.screen, card: card)
+}
+
+private func placementHighlight(_ w: CarouselWindow, card: NSSize) -> NSView? {
+    guard let placement = w.placement else { return nil }
+    let target = placementFrame(visible: w.screen, placement: placement)
+    return layerView(
+        frame: rectOnCard(target, screen: w.screen, card: card),
+        fill: NSColor.systemYellow.withAlphaComponent(0.22),
+        border: NSColor.systemYellow.withAlphaComponent(0.75),
+        borderWidth: 1.5,
+        radius: 2
+    )
+}
+
 final class WindowCarousel {
-    var onPick: (([Window]) -> Void)?
+    var onPick: (([PickTarget]) -> Void)?
     var onVisibilityChange: ((Bool) -> Void)?
 
     private var panel: NSPanel?
@@ -123,6 +139,7 @@ final class WindowCarousel {
     private var panelWidth: CGFloat = 0
     private var previews: [CGWindowID: NSImage] = [:]
     private var fadingIn: Set<CGWindowID> = []
+    private var previewTask: Process?
     private var generation: UInt = 0
     private var hideCount: UInt = 0
 
@@ -147,7 +164,19 @@ final class WindowCarousel {
             }
         }
 
-        for w in windows {
+        var indicesByPid: [pid_t: [Int]] = [:]
+        for (idx, w) in windows.enumerated() {
+            indicesByPid[w.pid, default: []].append(idx)
+        }
+        var infos = Array(repeating: WindowInfo(frame: .zero, minimized: false, title: ""), count: windows.count)
+        for group in parallelMap(Array(indicesByPid.values), { indices in
+            indices.map { ($0, getWindowInfo(windows[$0]) ?? WindowInfo(frame: .zero, minimized: false, title: "")) }
+        }) {
+            for (idx, info) in group { infos[idx] = info }
+        }
+
+        let screens = displays()
+        for (idx, w) in windows.enumerated() {
             let appIndex: Int
             if let existing = apps.firstIndex(where: { $0.pid == w.pid }) {
                 appIndex = existing
@@ -158,17 +187,17 @@ final class WindowCarousel {
                     pid: w.pid,
                     name: running?.localizedName ?? "Unknown",
                     icon: running?.icon ?? fallbackIcon,
-                    hidden: isAppHidden(w.pid)
+                    hidden: running?.isHidden ?? false
                 ))
                 appIndex = apps.count - 1
             }
 
-            let info = getWindowInfo(w) ?? WindowInfo(frame: .zero, minimized: false, title: "")
+            let info = infos[idx]
             apps[appIndex].windows.append(CarouselWindow(
                 window: w,
                 title: info.title,
                 frame: info.frame,
-                screen: displayForWindowFrame(info.frame).visibleFrame,
+                screen: displayForWindowFrame(info.frame, in: screens).visibleFrame,
                 minimized: info.minimized
             ))
         }
@@ -199,8 +228,16 @@ final class WindowCarousel {
         previews = previews.filter { alive.contains($0.key) }
     }
 
+    private func cancelPreviewTask() {
+        if let task = previewTask, task.isRunning {
+            task.terminate()
+        }
+        previewTask = nil
+    }
+
     // Capture in a child process so ScreenCaptureKit's threads and memory don't stay resident.
     private func capturePreviews() {
+        cancelPreviewTask()
         guard CGPreflightScreenCaptureAccess(), let executableURL = Bundle.main.executableURL else { return }
 
         var args = ["--previews"]
@@ -218,24 +255,43 @@ final class WindowCarousel {
         task.arguments = args
         task.standardOutput = pipe
         guard (try? task.run()) != nil else { return }
+        previewTask = task
 
         let gen = generation
+        let handle = pipe.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            task.waitUntilExit()
-            var images: [CGWindowID: NSImage] = [:]
-            var at = 0
-            while at + 8 <= data.count {
-                let windowID = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: UInt32.self) }
-                let length = Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at + 4, as: UInt32.self) })
-                if at + 8 + length > data.count { break }
-                if let image = NSImage(data: data.subdata(in: (at + 8)..<(at + 8 + length))) {
-                    images[windowID] = image
+            var buffer = Data()
+            var offset = 0
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+
+                var batch: [CGWindowID: NSImage] = [:]
+                while offset + 8 <= buffer.count {
+                    let windowID = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+                    let length = Int(buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self) })
+                    guard offset + 8 + length <= buffer.count else { break }
+                    let imageData = buffer.subdata(in: (offset + 8)..<(offset + 8 + length))
+                    if let image = NSImage(data: imageData) {
+                        batch[windowID] = image
+                    }
+                    offset += 8 + length
                 }
-                at += 8 + length
+                if offset > 0 && (offset == buffer.count || offset >= 65536) {
+                    buffer.removeSubrange(0..<offset)
+                    offset = 0
+                }
+                if !batch.isEmpty {
+                    let delivered = batch
+                    DispatchQueue.main.async {
+                        self?.storePreviews(delivered, generation: gen)
+                    }
+                }
             }
+            task.waitUntilExit()
             DispatchQueue.main.async {
-                self?.storePreviews(images, generation: gen)
+                if self?.previewTask === task { self?.previewTask = nil }
             }
         }
     }
@@ -260,6 +316,7 @@ final class WindowCarousel {
     }
 
     func hide() {
+        cancelPreviewTask()
         guard let panel else { return }
         panel.orderOut(nil)
         self.panel = nil
@@ -310,6 +367,7 @@ final class WindowCarousel {
                 }
             }
             apps[selectedApp].windows[winIdx].mark = 0
+            apps[selectedApp].windows[winIdx].placement = nil
             marks -= 1
         } else {
             marks += 1
@@ -318,21 +376,51 @@ final class WindowCarousel {
         rebuildGroup(selectedApp)
     }
 
+    /// Digits 1-4 send the highlighted window to a quadrant; holding 1 or 2 widens it to the left or right half.
+    func assignQuadrant(_ digit: Int, held: Bool) {
+        let quadrants: [Placement] = [.topLeft, .topRight, .bottomLeft, .bottomRight]
+        guard quadrants.indices.contains(digit - 1) else { return }
+        var target = quadrants[digit - 1]
+        if held {
+            if digit == 1 { target = .left } else if digit == 2 { target = .right }
+        }
+        assignPlacement(target, held: held)
+    }
+
+    /// Sends the highlighted window to `target` and marks it. Pressing the same target again clears it.
+    func assignPlacement(_ target: Placement, held: Bool = false) {
+        guard isVisible, !apps.isEmpty else { return }
+        let winIdx = apps[selectedApp].selected
+        let existing = apps[selectedApp].windows[winIdx]
+
+        if existing.placement == target {
+            if !held { toggleMark() }
+            return
+        }
+
+        if existing.mark == 0 {
+            marks += 1
+            apps[selectedApp].windows[winIdx].mark = marks
+        }
+        apps[selectedApp].windows[winIdx].placement = target
+        rebuildGroup(selectedApp)
+    }
+
     func confirm() {
         guard isVisible, !apps.isEmpty else { return }
-        var windows = Array<Window?>(repeating: nil, count: marks)
+        var picks = Array<PickTarget?>(repeating: nil, count: marks)
         for a in apps {
             for w in a.windows where w.mark != 0 {
-                windows[w.mark - 1] = w.window
+                picks[w.mark - 1] = PickTarget(window: w.window, placement: w.placement)
             }
         }
-        var picked = windows.compactMap { $0 }
+        var picked = picks.compactMap { $0 }
         if picked.isEmpty {
             let app = apps[selectedApp]
-            picked.append(app.windows[app.selected].window)
+            picked.append(PickTarget(window: app.windows[app.selected].window, placement: nil))
         }
         hide()
-        if picked.count == 1, picked[0] == current { return }
+        if picked.count == 1, picked[0].placement == nil, picked[0].window == current { return }
         onPick?(picked)
     }
 
@@ -464,6 +552,7 @@ final class WindowCarousel {
                 )
                 back.layer?.masksToBounds = true
                 back.addSubview(windowView(w, card: back.bounds.size))
+                if let highlight = placementHighlight(w, card: back.bounds.size) { back.addSubview(highlight) }
                 back.addSubview(layerView(frame: back.bounds, fill: NSColor(white: 0, alpha: 0.25 + 0.15 * CGFloat(k))))
                 group.addSubview(back)
             }
@@ -535,6 +624,7 @@ final class WindowCarousel {
 
         let window = windowView(w, card: card.frame.size)
         card.addSubview(window)
+        if let highlight = placementHighlight(w, card: card.frame.size) { card.addSubview(highlight) }
 
         if hasPreview && stale {
             window.addSubview(layerView(frame: window.bounds, fill: NSColor(white: 0, alpha: 0.3)))

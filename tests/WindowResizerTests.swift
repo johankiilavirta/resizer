@@ -262,19 +262,33 @@ func testMinimalRaiseIndices() {
     let full = CGRect(x: 0, y: 25, width: 1440, height: 875)
     let left = CGRect(x: 0, y: 25, width: 720, height: 875)
     let right = CGRect(x: 720, y: 25, width: 720, height: 875)
+    let rightOverlay = CGRect(x: 360, y: 25, width: 1080, height: 875)
+    let secondMonitor = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+
+    func onScreen(_ pairs: [(CGWindowID, CGRect)]) -> [OnScreenWindow] {
+        pairs.map { OnScreenWindow(pid: pid_t($0.0), id: $0.0, frame: $0.1) }
+    }
 
     // Fullscreen Ghostty covering Chrome, Discord, Code: only raise Ghostty (index 0).
     let desiredFull: [(id: CGWindowID, frame: CGRect)] = [
         (10, full), (20, full), (30, left), (40, right),
     ]
     expect(
-        minimalRaiseIndices(desiredFrontToBack: desiredFull, screens: screens, currentOnScreen: [30, 20, 10, 40]) == [0],
+        minimalRaiseIndices(
+            desiredFrontToBack: desiredFull,
+            screens: screens,
+            currentOnScreen: onScreen([(30, left), (20, full), (10, full), (40, right)])
+        ) == [0],
         "occluded windows skipped"
     )
 
     // Already at the top in exact order: zero raises needed.
     expect(
-        minimalRaiseIndices(desiredFrontToBack: desiredFull, screens: screens, currentOnScreen: [10, 20, 30, 40]) == [],
+        minimalRaiseIndices(
+            desiredFrontToBack: desiredFull,
+            screens: screens,
+            currentOnScreen: onScreen([(10, full), (20, full), (30, left), (40, right)])
+        ) == [],
         "already on top"
     )
 
@@ -283,15 +297,154 @@ func testMinimalRaiseIndices() {
         (10, left), (20, right), (30, full),
     ]
     expect(
-        minimalRaiseIndices(desiredFrontToBack: desiredSplit, screens: screens, currentOnScreen: [30, 10, 20]) == [1, 0],
+        minimalRaiseIndices(
+            desiredFrontToBack: desiredSplit,
+            screens: screens,
+            currentOnScreen: onScreen([(30, full), (10, left), (20, right)])
+        ) == [1, 0],
         "split covered by chrome"
     )
 
     // Split screen where right=20 is already ahead of Chrome=30, only left=10 needs raising.
     expect(
-        minimalRaiseIndices(desiredFrontToBack: desiredSplit, screens: screens, currentOnScreen: [20, 10, 30]) == [0],
-        "only top window needs raise"
+        minimalRaiseIndices(
+            desiredFrontToBack: desiredSplit,
+            screens: screens,
+            currentOnScreen: onScreen([(20, right), (10, left), (30, full)])
+        ) == [],
+        "disjoint split both ahead of background needs zero raises"
     )
+
+    expect(
+        minimalRaiseIndices(
+            desiredFrontToBack: desiredSplit,
+            screens: screens,
+            currentOnScreen: onScreen([(99, secondMonitor), (10, left), (20, right), (30, full)])
+        ) == [],
+        "other monitor window ignored"
+    )
+
+    let desiredOverlap: [(id: CGWindowID, frame: CGRect)] = [
+        (10, rightOverlay), (20, full), (30, full),
+    ]
+    expect(
+        minimalRaiseIndices(
+            desiredFrontToBack: desiredOverlap,
+            screens: screens,
+            currentOnScreen: onScreen([(20, full), (10, rightOverlay), (30, full)])
+        ) == [0],
+        "overlapping pair with back ahead raises only front"
+    )
+
+    expect(
+        minimalRaiseIndices(
+            desiredFrontToBack: desiredOverlap,
+            screens: screens,
+            currentOnScreen: onScreen([(30, full), (10, rightOverlay), (20, full)])
+        ) == [1, 0],
+        "overlapping pair covered by background raises both back-to-front"
+    )
+}
+
+func testHidePlan() {
+    let screens = [DisplayInfo(uuid: "main", visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875))]
+    let full = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let left = CGRect(x: 0, y: 25, width: 720, height: 875)
+    let right = CGRect(x: 720, y: 25, width: 720, height: 875)
+    let rightOverlay = CGRect(x: 360, y: 25, width: 1080, height: 875)
+
+    let p1 = planHide(
+        windowsFrontToBack: [(1, full), (2, full), (3, left), (4, right)],
+        screens: screens
+    )
+    expect(p1.occludedPids == [4, 3, 2], "occluded pids back-to-front")
+    expect(p1.visiblePidsBackToFront == [1], "single visible pid")
+
+    let p2 = planHide(
+        windowsFrontToBack: [(1, rightOverlay), (2, full), (2, full), (3, full), (4, full)],
+        screens: screens
+    )
+    expect(p2.occludedPids == [4, 3], "multi-window visible app excluded from occluded")
+    expect(p2.visiblePidsBackToFront == [2, 1], "overlapping visible apps back-to-front")
+
+    let p3 = planHide(
+        windowsFrontToBack: [(1, left), (2, right), (3, full), (4, full)],
+        screens: screens
+    )
+    expect(p3.occludedPids == [4, 3], "split occluded pids")
+    expect(p3.visiblePidsBackToFront == [2, 1], "split visible pids back-to-front")
+}
+
+func testRestorePlan() {
+    let screens = [DisplayInfo(uuid: "main", visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875))]
+    let full = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    let left = CGRect(x: 0, y: 25, width: 720, height: 875)
+    let right = CGRect(x: 720, y: 25, width: 720, height: 875)
+    let rightOverlay = CGRect(x: 360, y: 25, width: 1080, height: 875)
+
+    let r1 = planRestore(
+        windowsFrontToBack: [(1, full), (2, full), (3, left), (4, right)],
+        hiddenPids: [1, 2, 3, 4],
+        screens: screens
+    )
+    expect(r1.leadCoverIndex == 0, "single fullscreen leads")
+    expect(r1.batchHiddenPids == [4, 3, 2], "occluded hidden pids batched")
+    expect(!r1.waitForBatch, "single covering window needs no batch wait")
+    expect(r1.remainingVisibleBackToFront == [], "no remaining visible windows")
+
+    let r2 = planRestore(
+        windowsFrontToBack: [(1, rightOverlay), (2, full), (2, full), (3, full), (4, full)],
+        hiddenPids: [1, 2, 3, 4],
+        screens: screens
+    )
+    expect(r2.leadCoverIndex == 1, "backmost visible Chrome leads to cover batch apps")
+    expect(r2.batchHiddenPids == [4, 3, 1], "all non-lead hidden apps batched in parallel")
+    expect(r2.waitForBatch, "multi-visible restore waits once for parallel batch before focusing front")
+    expect(r2.remainingVisibleBackToFront == [0], "Discord focused after batch unhide")
+
+    let r3 = planRestore(
+        windowsFrontToBack: [(1, left), (2, right), (3, full)],
+        hiddenPids: [1, 2, 3],
+        screens: screens
+    )
+    expect(r3.leadCoverIndex == 1, "split backmost visible leads")
+    expect(r3.batchHiddenPids == [3, 1], "non-lead hidden apps batched")
+    expect(r3.waitForBatch, "split waits once for batch")
+    expect(r3.remainingVisibleBackToFront == [0], "left raised last")
+
+    let r4 = planRestore(
+        windowsFrontToBack: [(1, right), (2, rightOverlay), (3, full)],
+        hiddenPids: [1, 2, 3],
+        screens: screens
+    )
+    expect(r4.leadCoverIndex == 2, "backmost visible full window leads")
+    expect(r4.batchHiddenPids == [2, 1], "remaining visible hidden apps unhide in parallel")
+    expect(r4.remainingVisibleBackToFront == [1, 0], "remaining visible raised back-to-front")
+
+    let r5 = planRestore(
+        windowsFrontToBack: [(1, full), (2, full)],
+        hiddenPids: [],
+        screens: screens
+    )
+    expect(r5.leadCoverIndex == nil, "no lead cover when nothing is hidden")
+    expect(r5.batchHiddenPids.isEmpty, "no batch hidden pids")
+}
+
+func testResizeOrderAndWindowAbove() {
+    let full = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    let right = CGRect(x: 756, y: 33, width: 756, height: 869)
+    let left = CGRect(x: 0, y: 33, width: 756, height: 869)
+    let bottom = CGRect(x: 0, y: 467, width: 1512, height: 435)
+
+    expect(shouldResizeBeforeMove(from: full, to: right), "fullscreen to right shrinks and shifts right")
+    expect(shouldResizeBeforeMove(from: full, to: bottom), "fullscreen to bottom shrinks and shifts down")
+    expect(!shouldResizeBeforeMove(from: full, to: left), "fullscreen to left keeps origin")
+    expect(!shouldResizeBeforeMove(from: right, to: full), "right to fullscreen moves left before growing")
+
+    expect(isWindowAbove(10, others: [20, 30], in: [99, 10, 20, 30]), "immune to leading overlay")
+    expect(!isWindowAbove(10, others: [20, 30], in: [99, 20, 10, 30]), "fails when other is ahead")
+    expect(!isWindowAbove(10, others: [20], in: [20, 30]), "fails when target not on screen")
+    expect(isWindowAbove(10, others: [], in: [99, 10]), "succeeds on screen with no others")
 }
 
 func testShortcutEquality() {
@@ -361,12 +514,44 @@ func testConfigDataBehavior() {
     }
 }
 
+func testQuadrantPlacements() {
+    let v = CGRect(x: 0, y: 25, width: 1440, height: 875)
+    expect(rectNear(placementFrame(visible: v, placement: .topLeft), CGRect(x: 0, y: 25, width: 720, height: 437)))
+    expect(rectNear(placementFrame(visible: v, placement: .topRight), CGRect(x: 720, y: 25, width: 720, height: 437)))
+    expect(rectNear(placementFrame(visible: v, placement: .bottomLeft), CGRect(x: 0, y: 462, width: 720, height: 438)))
+    expect(rectNear(placementFrame(visible: v, placement: .bottomRight), CGRect(x: 720, y: 462, width: 720, height: 438)))
+    expect(isFramePlaced(CGRect(x: 0, y: 25, width: 720, height: 437), visible: v, placement: .topLeft))
+    expect(!isFramePlaced(CGRect(x: 0, y: 25, width: 720, height: 437), visible: v, placement: .bottomLeft))
+}
+
+func testVisibilityOrdering() {
+    let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    let topLeft = placementFrame(visible: screen, placement: .topLeft)
+    let leftHalf = placementFrame(visible: screen, placement: .left)
+
+    expect(abs(visibleFraction(of: screen, coveredBy: []) - 1) < 0.001)
+    expect(abs(visibleFraction(of: screen, coveredBy: [topLeft]) - 0.75) < 0.001)
+    expect(abs(visibleFraction(of: leftHalf, coveredBy: [topLeft, screen]) - 0) < 0.001)
+
+    let order = orderPickedForVisibility([topLeft, screen])
+    expect(order == [1, 0], "full goes behind quadrant")
+
+    let halfOrder = orderPickedForVisibility([leftHalf, topLeft])
+    expect(halfOrder == [0, 1], "quadrant above half")
+
+    let topRight = placementFrame(visible: screen, placement: .topRight)
+    let three = orderPickedForVisibility([screen, topLeft, topRight])
+    expect(three.first == 0, "full-screen window is at the back")
+}
+
 @main
 enum WindowResizerTests {
     static func main() {
         testFlipY()
         testPlacementFrames()
         testPlacementDetection()
+        testQuadrantPlacements()
+        testVisibilityOrdering()
         testOcclusion()
         testSnapshotDisplayMapping()
         testSnapshotMatching()
@@ -375,6 +560,9 @@ enum WindowResizerTests {
         testParallelMap()
         testOrderPickedIndices()
         testMinimalRaiseIndices()
+        testHidePlan()
+        testRestorePlan()
+        testResizeOrderAndWindowAbove()
         testShortcutEquality()
         testKeyCaps()
         testConfigDataBehavior()

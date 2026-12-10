@@ -7,15 +7,15 @@ private let kFrameMatchTolerancePx: CGFloat = 1.0
 private let kPlacementOverlapRatio: CGFloat = 0.75
 private let kPlacementEdgeSlackPx: CGFloat = 24.0
 private let kFullscreenRatio: CGFloat = 0.95
-private let kWaitPollIterations = 125
 private let kWaitPollIntervalUs: useconds_t = 2000
+private let kUnhideRetryMs = 40
 
 private let log = Logger(subsystem: "com.windowresizer.app", category: "windows")
 
 @_silgen_name("_AXUIElementGetWindow")
 private func _AXUIElementGetWindow(_ element: AXUIElement, _ identifier: UnsafeMutablePointer<CGWindowID>) -> AXError
 
-struct Window: Equatable {
+struct Window: Hashable {
     let element: AXUIElement
     let pid: pid_t
     var number: CGWindowID = 0
@@ -23,6 +23,15 @@ struct Window: Equatable {
     static func == (lhs: Window, rhs: Window) -> Bool {
         CFEqual(lhs.element, rhs.element)
     }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(CFHash(element))
+    }
+}
+
+struct WindowGeometry {
+    let frame: CGRect
+    let minimized: Bool
 }
 
 struct WindowState {
@@ -43,8 +52,15 @@ struct DisplayInfo {
     let visibleFrame: CGRect
 }
 
+struct OnScreenWindow {
+    let pid: pid_t
+    let id: CGWindowID
+    let frame: CGRect
+}
+
 enum Placement {
     case left, right, top, bottom, full
+    case topLeft, topRight, bottomLeft, bottomRight
 }
 
 func parallelMap<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] {
@@ -109,26 +125,28 @@ func flipY(_ r: CGRect, primaryScreenHeight: CGFloat) -> CGRect {
     CGRect(x: r.origin.x, y: primaryScreenHeight - r.origin.y - r.size.height, width: r.size.width, height: r.size.height)
 }
 
-private func flipY(_ r: CGRect) -> CGRect {
-    flipY(r, primaryScreenHeight: NSScreen.screens.first?.frame.size.height ?? 0)
-}
-
 func placementFrame(visible: CGRect, placement: Placement) -> CGRect {
     let leftWidth = floor(visible.size.width / 2.0)
     let topHeight = floor(visible.size.height / 2.0)
     var target = visible
+
     switch placement {
-    case .left:
+    case .left, .topLeft, .bottomLeft:
         target.size.width = leftWidth
-    case .right:
+    case .right, .topRight, .bottomRight:
         target.origin.x += leftWidth
         target.size.width -= leftWidth
-    case .top:
+    case .top, .bottom, .full:
+        break
+    }
+
+    switch placement {
+    case .top, .topLeft, .topRight:
         target.size.height = topHeight
-    case .bottom:
+    case .bottom, .bottomLeft, .bottomRight:
         target.origin.y += topHeight
         target.size.height -= topHeight
-    case .full:
+    case .left, .right, .full:
         break
     }
     return target
@@ -162,7 +180,7 @@ func doesFrameFillScreen(_ frame: CGRect, visible: CGRect) -> Bool {
 }
 
 func runningApp(_ pid: pid_t) -> NSRunningApplication? {
-    NSWorkspace.shared.runningApplications.first { $0.processIdentifier == pid }
+    NSRunningApplication(processIdentifier: pid)
 }
 
 func windowFromElement(_ element: AXUIElement) -> Window? {
@@ -177,7 +195,9 @@ func windowFromElement(_ element: AXUIElement) -> Window? {
     }
     var pid: pid_t = 0
     guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
-    return Window(element: element, pid: pid)
+    var number: CGWindowID = 0
+    _ = _AXUIElementGetWindow(element, &number)
+    return Window(element: element, pid: pid, number: number)
 }
 
 func focusedWindowOfApp(_ pid: pid_t) -> Window? {
@@ -205,25 +225,6 @@ func isWindowAlive(_ w: Window) -> Bool {
     return AXUIElementCopyAttributeValue(w.element, kAXRoleAttribute as CFString, &role) == .success && role != nil
 }
 
-private func screenForWindowFrame(_ axFrame: CGRect) -> NSScreen? {
-    let frame = flipY(axFrame)
-    let center = NSPoint(x: frame.midX, y: frame.midY)
-    var best: NSScreen?
-    var bestArea: CGFloat = 0
-    for screen in NSScreen.screens {
-        if screen.frame.contains(center) { return screen }
-        let overlap = frame.intersection(screen.frame)
-        if !overlap.isNull {
-            let area = overlap.width * overlap.height
-            if area > bestArea {
-                bestArea = area
-                best = screen
-            }
-        }
-    }
-    return best ?? NSScreen.main
-}
-
 private func displayUUID(_ screen: NSScreen) -> String {
     guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
           let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue(),
@@ -233,17 +234,30 @@ private func displayUUID(_ screen: NSScreen) -> String {
     return string as String
 }
 
-private func displayInfo(_ screen: NSScreen?) -> DisplayInfo {
-    guard let screen else { return DisplayInfo(uuid: "", visibleFrame: .zero) }
-    return DisplayInfo(uuid: displayUUID(screen), visibleFrame: flipY(screen.visibleFrame))
-}
-
 func displays() -> [DisplayInfo] {
-    NSScreen.screens.map { displayInfo($0) }
+    let screens = NSScreen.screens
+    let primaryHeight = screens.first?.frame.size.height ?? 0
+    return screens.map {
+        DisplayInfo(uuid: displayUUID($0), visibleFrame: flipY($0.visibleFrame, primaryScreenHeight: primaryHeight))
+    }
 }
 
-func displayForWindowFrame(_ axFrame: CGRect) -> DisplayInfo {
-    displayInfo(screenForWindowFrame(axFrame))
+func displayForWindowFrame(_ axFrame: CGRect, in screens: [DisplayInfo]) -> DisplayInfo {
+    let center = CGPoint(x: axFrame.midX, y: axFrame.midY)
+    var best: DisplayInfo?
+    var bestArea: CGFloat = 0
+    for d in screens {
+        if d.visibleFrame.contains(center) { return d }
+        let overlap = axFrame.intersection(d.visibleFrame)
+        if !overlap.isNull {
+            let area = overlap.width * overlap.height
+            if area > bestArea {
+                bestArea = area
+                best = d
+            }
+        }
+    }
+    return best ?? screens.first ?? DisplayInfo(uuid: "", visibleFrame: .zero)
 }
 
 private func frameFromValues(_ values: [AnyObject]?) -> CGRect? {
@@ -253,6 +267,17 @@ private func frameFromValues(_ values: [AnyObject]?) -> CGRect? {
         return nil
     }
     return CGRect(origin: pos, size: size)
+}
+
+func getWindowGeometry(_ w: Window) -> WindowGeometry? {
+    guard let values = copyAttributes(w.element, [
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        kAXMinimizedAttribute,
+    ]), let frame = frameFromValues(values) else {
+        return nil
+    }
+    return WindowGeometry(frame: frame, minimized: isCFTrue(values[2]))
 }
 
 func getWindowInfo(_ w: Window) -> WindowInfo? {
@@ -271,15 +296,27 @@ func getWindowInfo(_ w: Window) -> WindowInfo? {
     )
 }
 
-func getWindowFrame(_ w: Window) -> CGRect? {
+private func getWindowFrame(_ w: Window) -> CGRect? {
     frameFromValues(copyAttributes(w.element, [kAXPositionAttribute, kAXSizeAttribute]))
 }
 
+private func originsMatch(_ a: CGPoint, _ b: CGPoint) -> Bool {
+    abs(a.x - b.x) < kFrameMatchTolerancePx &&
+    abs(a.y - b.y) < kFrameMatchTolerancePx
+}
+
+private func sizesMatch(_ a: CGSize, _ b: CGSize) -> Bool {
+    abs(a.width - b.width) < kFrameMatchTolerancePx &&
+    abs(a.height - b.height) < kFrameMatchTolerancePx
+}
+
 private func framesMatch(_ a: CGRect, _ b: CGRect) -> Bool {
-    abs(a.origin.x - b.origin.x) < kFrameMatchTolerancePx &&
-    abs(a.origin.y - b.origin.y) < kFrameMatchTolerancePx &&
-    abs(a.size.width - b.size.width) < kFrameMatchTolerancePx &&
-    abs(a.size.height - b.size.height) < kFrameMatchTolerancePx
+    originsMatch(a.origin, b.origin) && sizesMatch(a.size, b.size)
+}
+
+func shouldResizeBeforeMove(from current: CGRect, to target: CGRect) -> Bool {
+    (target.width < current.width && target.origin.x > current.origin.x) ||
+    (target.height < current.height && target.origin.y > current.origin.y)
 }
 
 func isWindowMinimized(_ w: Window) -> Bool {
@@ -292,17 +329,15 @@ func minimizeWindow(_ w: Window) -> Bool {
     AXUIElementSetAttributeValue(w.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success
 }
 
-private func unminimize(_ w: Window) {
+func unminimize(_ w: Window) {
     if isWindowMinimized(w) {
         AXUIElementSetAttributeValue(w.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
     }
 }
 
-private func setWindowFrame(_ w: Window, _ frame: CGRect) -> Bool {
-    unminimize(w)
-
+private func withEnhancedUIDisabled(_ pid: pid_t, _ body: () -> Void) {
     // Chrome/Electron animate or ignore frame updates while AXEnhancedUserInterface is enabled.
-    let app = AXUIElementCreateApplication(w.pid)
+    let app = AXUIElementCreateApplication(pid)
     let enhancedAttr = "AXEnhancedUserInterface"
     let hadEnhanced = copyBool(app, enhancedAttr)
     if hadEnhanced {
@@ -313,13 +348,31 @@ private func setWindowFrame(_ w: Window, _ frame: CGRect) -> Bool {
             AXUIElementSetAttributeValue(app, enhancedAttr as CFString, kCFBooleanTrue)
         }
     }
+    body()
+}
 
-    // A move that only fits at the new size gets clamped, so retry once after resizing.
-    var posOK = setAXPoint(w.element, kAXPositionAttribute, frame.origin)
-    var sizeOK = setAXSize(w.element, kAXSizeAttribute, frame.size)
-    if posOK && sizeOK, let now = getWindowFrame(w), !framesMatch(now, frame) {
+private func applyWindowFrame(_ w: Window, _ frame: CGRect, currentFrame: CGRect?, knownNotMinimized: Bool) -> Bool {
+    if !knownNotMinimized {
+        unminimize(w)
+    }
+
+    var posOK: Bool
+    var sizeOK: Bool
+    if let currentFrame, shouldResizeBeforeMove(from: currentFrame, to: frame) {
+        sizeOK = setAXSize(w.element, kAXSizeAttribute, frame.size)
+        posOK = setAXPoint(w.element, kAXPositionAttribute, frame.origin)
+    } else {
         posOK = setAXPoint(w.element, kAXPositionAttribute, frame.origin)
         sizeOK = setAXSize(w.element, kAXSizeAttribute, frame.size)
+    }
+
+    if posOK && sizeOK, let now = getWindowFrame(w), !framesMatch(now, frame) {
+        if !originsMatch(now.origin, frame.origin) {
+            posOK = setAXPoint(w.element, kAXPositionAttribute, frame.origin)
+        }
+        if !sizesMatch(now.size, frame.size) {
+            sizeOK = setAXSize(w.element, kAXSizeAttribute, frame.size)
+        }
     }
 
     if !posOK || !sizeOK {
@@ -328,40 +381,52 @@ private func setWindowFrame(_ w: Window, _ frame: CGRect) -> Bool {
     return posOK && sizeOK
 }
 
+private func setWindowFrame(_ w: Window, _ frame: CGRect, currentFrame: CGRect? = nil, knownNotMinimized: Bool = false) -> Bool {
+    var ok = false
+    withEnhancedUIDisabled(w.pid) {
+        ok = applyWindowFrame(w, frame, currentFrame: currentFrame, knownNotMinimized: knownNotMinimized)
+    }
+    return ok
+}
+
 func raiseWindow(_ w: Window) {
     AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
 }
 
 func focusWindow(_ w: Window) {
     let app = AXUIElementCreateApplication(w.pid)
-    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(w.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
 }
 
-private func getFrameAndScreen(_ w: Window) -> (frame: CGRect, visible: CGRect)? {
-    guard let frame = getWindowFrame(w), let screen = screenForWindowFrame(frame) else {
-        return nil
-    }
-    return (frame, flipY(screen.visibleFrame))
-}
-
 @discardableResult
-func placeWindow(_ w: Window, _ placement: Placement) -> Bool {
-    guard let (_, visible) = getFrameAndScreen(w) else { return false }
-    let ok = setWindowFrame(w, placementFrame(visible: visible, placement: placement))
-    raiseWindow(w)
+func placeWindow(
+    _ w: Window,
+    _ placement: Placement,
+    geometry: WindowGeometry? = nil,
+    screens: [DisplayInfo]? = nil,
+    raise: Bool = true
+) -> Bool {
+    guard let geom = geometry ?? getWindowGeometry(w) else { return false }
+    let visible = displayForWindowFrame(geom.frame, in: screens ?? displays()).visibleFrame
+    guard visible.width > 0, visible.height > 0 else { return false }
+    let ok = setWindowFrame(w, placementFrame(visible: visible, placement: placement), currentFrame: geom.frame, knownNotMinimized: !geom.minimized)
+    if raise { raiseWindow(w) }
     return ok
 }
 
-func windowIsPlaced(_ w: Window, _ placement: Placement) -> Bool {
-    guard let (frame, visible) = getFrameAndScreen(w) else { return false }
-    return isFramePlaced(frame, visible: visible, placement: placement)
-}
-
-func windowFillsScreen(_ w: Window) -> Bool {
-    guard let (frame, visible) = getFrameAndScreen(w) else { return false }
-    return doesFrameFillScreen(frame, visible: visible)
+func placeWindows(_ placements: [(window: Window, placement: Placement, geometry: WindowGeometry?)], screens: [DisplayInfo]) {
+    let distinctPids = Set(placements.map(\.window.pid)).count == placements.count
+    if distinctPids && placements.count > 1 {
+        _ = parallelMap(placements) { item in
+            placeWindow(item.window, item.placement, geometry: item.geometry, screens: screens, raise: false)
+        }
+    } else {
+        for item in placements {
+            placeWindow(item.window, item.placement, geometry: item.geometry, screens: screens, raise: false)
+        }
+    }
 }
 
 func isAppHidden(_ pid: pid_t) -> Bool {
@@ -383,57 +448,53 @@ func hideApp(_ pid: pid_t) -> Bool {
 }
 
 @discardableResult
-func unhideApp(_ pid: pid_t) -> Bool {
+func unhideApp(_ pid: pid_t, force: Bool = false) -> Bool {
     guard let app = runningApp(pid) else { return false }
-    return !app.isHidden || app.unhide() || setHiddenAX(pid, hidden: false)
+    if !force && !app.isHidden { return true }
+    return app.unhide() || setHiddenAX(pid, hidden: false)
 }
 
-func getWindowState(_ w: Window) -> WindowState? {
-    guard let info = getWindowInfo(w) else { return nil }
-    return WindowState(window: w, frame: info.frame, appHidden: isAppHidden(w.pid), minimized: info.minimized)
-}
-
-private func restoreWindowPlacement(_ s: WindowState) -> Bool {
-    if s.minimized { return minimizeWindow(s.window) }
-    if !isWindowMinimized(s.window), let now = getWindowFrame(s.window), framesMatch(now, s.frame) {
-        return true
-    }
-    return setWindowFrame(s.window, s.frame)
-}
-
-func restoreWindowStates(_ states: [WindowState]) -> Int {
+private func restoreAppPlacements(_ group: [WindowState], known: [Window: WindowGeometry]) -> Int {
+    guard let pid = group.first?.window.pid else { return 0 }
     var restored = 0
-    var byApp: [pid_t: [WindowState]] = [:]
-    var unhiddenPids = Set<pid_t>()
-    var needsOnScreen: [CGWindowID] = []
-    for s in states.reversed() {
-        guard isWindowAlive(s.window) else { continue }
-        if s.appHidden {
-            if hideApp(s.window.pid) { restored += 1 }
+    var needsFrame: [(state: WindowState, currentFrame: CGRect?, minimized: Bool)] = []
+    for s in group {
+        let geom = known[s.window] ?? getWindowGeometry(s.window)
+        let currentFrame = geom?.frame
+        let minimized = geom?.minimized ?? isWindowMinimized(s.window)
+
+        if s.minimized {
+            if minimized || AXUIElementSetAttributeValue(s.window.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+                restored += 1
+            }
+        } else if s.frame.isEmpty {
+            if minimized { unminimize(s.window) }
+            restored += 1
+        } else if !minimized, let currentFrame, framesMatch(currentFrame, s.frame) {
+            restored += 1
         } else {
-            if isAppHidden(s.window.pid) { unhiddenPids.insert(s.window.pid) }
-            let wasOffScreen = unhiddenPids.contains(s.window.pid) || (!s.minimized && isWindowMinimized(s.window))
-            unhideApp(s.window.pid)
-            byApp[s.window.pid, default: []].append(s)
-            if wasOffScreen && !s.minimized {
-                let id = windowNumber(s.window)
-                if id != 0 { needsOnScreen.append(id) }
+            needsFrame.append((s, currentFrame, minimized))
+        }
+    }
+
+    guard !needsFrame.isEmpty else { return restored }
+    withEnhancedUIDisabled(pid) {
+        for item in needsFrame {
+            if applyWindowFrame(item.state.window, item.state.frame, currentFrame: item.currentFrame, knownNotMinimized: !item.minimized) {
+                restored += 1
             }
         }
     }
+    return restored
+}
 
+func restoreWindowPlacements(_ states: [WindowState], known: [Window: WindowGeometry] = [:]) -> Int {
+    var byApp: [pid_t: [WindowState]] = [:]
+    for s in states {
+        byApp[s.window.pid, default: []].append(s)
+    }
     let groups = Array(byApp.values)
-    let placedCounts = parallelMap(groups) { group in
-        group.reduce(0) { $0 + (restoreWindowPlacement($1) ? 1 : 0) }
-    }
-    if !needsOnScreen.isEmpty {
-        let wanted = Set(needsOnScreen)
-        _ = waitFor {
-            let onScreen = Set(onScreenWindowIDs())
-            return wanted.isSubset(of: onScreen)
-        }
-    }
-    return restored + placedCounts.reduce(0, +)
+    return parallelMap(groups) { restoreAppPlacements($0, known: known) }.reduce(0, +)
 }
 
 func windowNumber(_ w: Window) -> CGWindowID {
@@ -443,36 +504,75 @@ func windowNumber(_ w: Window) -> CGWindowID {
     return number
 }
 
-private func waitFor(_ done: () -> Bool) -> Bool {
-    for _ in 0..<kWaitPollIterations {
+func isWindowAbove(_ id: CGWindowID, others: Set<CGWindowID>, in onScreen: [CGWindowID]) -> Bool {
+    guard id != 0 else { return false }
+    for winID in onScreen {
+        if winID == id { return true }
+        if others.contains(winID) { return false }
+    }
+    return false
+}
+
+private func waitFor(timeoutMs: Int, _ done: () -> Bool) -> Bool {
+    let deadline = CFAbsoluteTimeGetCurrent() + Double(timeoutMs) / 1000.0
+    while true {
         if done() { return true }
+        if CFAbsoluteTimeGetCurrent() >= deadline { return false }
         usleep(kWaitPollIntervalUs)
     }
-    return done()
 }
 
 @discardableResult
-func waitUntilOnTop(_ w: Window) -> Bool {
+func waitUntilAbove(_ w: Window, others: Set<CGWindowID>, requireActive: Bool = false, timeoutMs: Int = 250) -> Bool {
     let number = windowNumber(w)
-    return number != 0 && waitFor {
-        onScreenWindowIDs().first == number
+    guard number != 0 else { return false }
+    let ok = waitFor(timeoutMs: timeoutMs) {
+        (!requireActive || runningApp(w.pid)?.isActive == true) &&
+        isWindowAbove(number, others: others, in: onScreenWindowIDs())
     }
+    if !ok {
+        log.notice("Timed out waiting for window \(number) (pid \(w.pid)) above \(others.count) window(s)")
+    }
+    return ok
 }
 
 @discardableResult
-func bringToFront(_ w: Window) -> Bool {
-    guard isWindowAlive(w) else { return false }
-    if isAppHidden(w.pid) {
-        // Raising before the window is back on screen leaves it at its old z-order.
-        unhideApp(w.pid)
-        let number = windowNumber(w)
-        if number != 0 && !isWindowMinimized(w) {
-            _ = waitFor { onScreenWindowIDs().contains(number) }
+func waitUntilOnScreen(_ targets: [(pid: pid_t, id: CGWindowID)], timeoutMs: Int = 150) -> Bool {
+    let wanted = Set(targets.map(\.id).filter { $0 != 0 })
+    guard !wanted.isEmpty else { return true }
+    let start = CFAbsoluteTimeGetCurrent()
+    let retryTime = start + Double(kUnhideRetryMs) / 1000.0
+    var retried = false
+    let ok = waitFor(timeoutMs: timeoutMs) {
+        let onScreen = Set(onScreenWindowIDs())
+        if wanted.isSubset(of: onScreen) { return true }
+        if !retried && CFAbsoluteTimeGetCurrent() >= retryTime {
+            retried = true
+            var retriedPids = Set<pid_t>()
+            for target in targets where target.id != 0 && !onScreen.contains(target.id) {
+                if retriedPids.insert(target.pid).inserted {
+                    _ = setHiddenAX(target.pid, hidden: false)
+                }
+            }
         }
+        return false
     }
-    unminimize(w)
-    focusWindow(w)
-    return true
+    if !ok {
+        let onScreen = Set(onScreenWindowIDs())
+        let missing = targets.filter { $0.id != 0 && !onScreen.contains($0.id) }
+        let desc = missing.map { "\(runningApp($0.pid)?.localizedName ?? "pid:\($0.pid)")(#\($0.id))" }.joined(separator: ", ")
+        log.notice("Timed out waiting on screen (\(timeoutMs)ms): \(desc, privacy: .public)")
+    }
+    return ok
+}
+
+@discardableResult
+func waitUntilOffScreen(_ ids: Set<CGWindowID>, timeoutMs: Int = 100) -> Bool {
+    let tracked = ids.filter { $0 != 0 }
+    guard !tracked.isEmpty else { return true }
+    return waitFor(timeoutMs: timeoutMs) {
+        tracked.isDisjoint(with: onScreenWindowIDs())
+    }
 }
 
 func windowsOfApp(_ pid: pid_t) -> [Window] {
@@ -487,25 +587,30 @@ func windowsOfApp(_ pid: pid_t) -> [Window] {
     }
 }
 
-private func regularApps() -> [pid_t] {
+func regularAppPids() -> Set<pid_t> {
     let selfPid = getpid()
-    return NSWorkspace.shared.runningApplications.compactMap { app in
+    return Set(NSWorkspace.shared.runningApplications.compactMap { app in
         app.activationPolicy == .regular && app.processIdentifier != selfPid ? app.processIdentifier : nil
+    })
+}
+
+private func onScreenRegularPids(from list: [OnScreenWindow], regular: Set<pid_t>) -> [pid_t] {
+    var seen = Set<pid_t>()
+    var result: [pid_t] = []
+    for entry in list {
+        if regular.contains(entry.pid) && seen.insert(entry.pid).inserted {
+            result.append(entry.pid)
+        }
     }
+    return result
 }
 
 private func fetchWindows(_ pids: [pid_t]) -> [pid_t: [Window]] {
-    let fetched = parallelMap(pids) { pid in
-        windowsOfApp(pid).map { w -> Window in
-            var copy = w
-            copy.number = windowNumber(w)
-            return copy
-        }
-    }
+    let fetched = parallelMap(pids) { windowsOfApp($0) }
     return Dictionary(uniqueKeysWithValues: zip(pids, fetched))
 }
 
-private func onScreenWindowList() -> [(pid: pid_t, id: CGWindowID)] {
+func onScreenWindowList() -> [OnScreenWindow] {
     guard let list = CGWindowListCopyWindowInfo(
         [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
     ) as? [[String: Any]] else {
@@ -513,12 +618,21 @@ private func onScreenWindowList() -> [(pid: pid_t, id: CGWindowID)] {
     }
     return list.compactMap { info in
         guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+              ((info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0) > 0,
               let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-              let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value else {
+              let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+              let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: boundsDict),
+              frame.width > 0, frame.height > 0 else {
             return nil
         }
-        return (pid, id)
+        return OnScreenWindow(pid: pid, id: id, frame: frame)
     }
+}
+
+func regularOnScreenWindowList() -> [OnScreenWindow] {
+    let regular = regularAppPids()
+    return onScreenWindowList().filter { regular.contains($0.pid) }
 }
 
 func onScreenWindowIDs() -> [CGWindowID] {
@@ -526,7 +640,7 @@ func onScreenWindowIDs() -> [CGWindowID] {
 }
 
 private func onScreenWindows(
-    from list: [(pid: pid_t, id: CGWindowID)],
+    from list: [OnScreenWindow],
     limit: Int,
     byApp: [pid_t: [Window]]
 ) -> [Window] {
@@ -543,20 +657,22 @@ private func onScreenWindows(
 
 func onScreenWindowsFrontToBack(limit: Int) -> [Window] {
     let list = onScreenWindowList()
-    let regular = Set(regularApps())
-    var seen = Set<pid_t>()
-    var onScreen: [pid_t] = []
-    for entry in list {
-        if regular.contains(entry.pid) && seen.insert(entry.pid).inserted {
-            onScreen.append(entry.pid)
-        }
-    }
+    let onScreen = onScreenRegularPids(from: list, regular: regularAppPids())
     return onScreenWindows(from: list, limit: limit, byApp: fetchWindows(onScreen))
 }
 
 func windowsFrontToBack(limit: Int) -> [Window] {
-    let byApp = fetchWindows(regularApps())
-    var result = onScreenWindows(from: onScreenWindowList(), limit: limit, byApp: byApp)
+    let list = onScreenWindowList()
+    let regular = regularAppPids()
+    let onScreenPids = onScreenRegularPids(from: list, regular: regular)
+    var byApp = fetchWindows(onScreenPids)
+    var result = onScreenWindows(from: list, limit: limit, byApp: byApp)
+    if result.count >= limit { return result }
+
+    let offScreenPids = Array(regular.subtracting(onScreenPids))
+    for (pid, windows) in fetchWindows(offScreenPids) {
+        byApp[pid] = windows
+    }
     for pid in byApp.keys.sorted() {
         for w in byApp[pid] ?? [] {
             if result.count >= limit { return result }
