@@ -153,18 +153,20 @@ func placementFrame(visible: CGRect, placement: Placement) -> CGRect {
 }
 
 private let kDragEdgePx: CGFloat = 12
-private let kDragCornerPx: CGFloat = 48
+private let kDragCornerPx: CGFloat = 80
+private let kDragCornerSpan: CGFloat = 0.25
 private let kDragCornerBand: CGFloat = 0.25
 private let kDragStayEdgePx: CGFloat = 28
-private let kDragStayCornerPx: CGFloat = 72
+private let kDragStayCornerPx: CGFloat = 110
+private let kDragStayCornerSpan: CGFloat = 0.32
 private let kDragStayCornerBand: CGFloat = 0.32
 private let kDragOffScreenRatio: CGFloat = 0.4
 private let kDragStayOffScreenRatio: CGFloat = 0.3
 
 /// Where a window dragged until the cursor is `cursor` would snap on `screen` (all in AX coordinates).
 /// Only the cursor decides, as in Windows: along the left and right edges the upper and lower quarters
-/// give quadrants and the middle gives a half; along the top edge the corners give quadrants and the
-/// span between them gives the full screen; a small square in each corner also gives a quadrant.
+/// give quadrants and the middle gives a half; along the top edge the outer quarters of the width give
+/// quadrants and the middle half gives the full screen; a square in each corner also gives a quadrant.
 /// `window` and `visible`, when given, treat a window hanging at least 40% off the left or right as the
 /// cursor being on that edge for a half only, never a quadrant or the full screen. Edges shared with a
 /// neighboring display never snap, and `current` keeps the zone sticky while the cursor drifts.
@@ -177,7 +179,7 @@ func dragSnapPlacement(cursor: CGPoint, screen: CGRect, neighbors: [CGRect] = []
     let top = !neighbors.contains { abs($0.maxY - screen.minY) <= 1 && cursor.x >= $0.minX && cursor.x <= $0.maxX }
     let bottom = !neighbors.contains { abs($0.minY - screen.maxY) <= 1 && cursor.x >= $0.minX && cursor.x <= $0.maxX }
 
-    func zone(edge: CGFloat, corner: CGFloat, band: CGFloat, offScreen: CGFloat) -> Placement? {
+    func zone(edge: CGFloat, corner: CGFloat, band: CGFloat, span: CGFloat, offScreen: CGFloat) -> Placement? {
         var offLeft = false, offRight = false
         if let window, let visible, window.width > 0 {
             offLeft = max(0, visible.minX - window.minX) / window.width >= offScreen
@@ -195,21 +197,23 @@ func dragSnapPlacement(cursor: CGPoint, screen: CGRect, neighbors: [CGRect] = []
         let nearRight = cursor.x >= screen.maxX - corner
         let nearTop = cursor.y <= screen.minY + corner
         let nearBottom = cursor.y >= screen.maxY - corner
+        let spanLeft = cursor.x <= screen.minX + screen.width * span
+        let spanRight = cursor.x >= screen.maxX - screen.width * span
 
-        if left && top && ((onLeft && inTopBand) || (nearLeft && nearTop) || (atTop && nearLeft)) { return .topLeft }
-        if right && top && ((onRight && inTopBand) || (nearRight && nearTop) || (atTop && nearRight)) { return .topRight }
-        if left && bottom && ((onLeft && inBottomBand) || (nearLeft && nearBottom) || (atBottom && nearLeft)) { return .bottomLeft }
-        if right && bottom && ((onRight && inBottomBand) || (nearRight && nearBottom) || (atBottom && nearRight)) { return .bottomRight }
+        if left && top && ((onLeft && inTopBand) || (nearLeft && nearTop) || (atTop && spanLeft)) { return .topLeft }
+        if right && top && ((onRight && inTopBand) || (nearRight && nearTop) || (atTop && spanRight)) { return .topRight }
+        if left && bottom && ((onLeft && inBottomBand) || (nearLeft && nearBottom) || (atBottom && spanLeft)) { return .bottomLeft }
+        if right && bottom && ((onRight && inBottomBand) || (nearRight && nearBottom) || (atBottom && spanRight)) { return .bottomRight }
         if left && atLeft { return .left }
         if right && atRight { return .right }
         if top && atTop { return .full }
         return nil
     }
 
-    if let current, zone(edge: kDragStayEdgePx, corner: kDragStayCornerPx, band: kDragStayCornerBand, offScreen: kDragStayOffScreenRatio) == current {
+    if let current, zone(edge: kDragStayEdgePx, corner: kDragStayCornerPx, band: kDragStayCornerBand, span: kDragStayCornerSpan, offScreen: kDragStayOffScreenRatio) == current {
         return current
     }
-    return zone(edge: kDragEdgePx, corner: kDragCornerPx, band: kDragCornerBand, offScreen: kDragOffScreenRatio)
+    return zone(edge: kDragEdgePx, corner: kDragCornerPx, band: kDragCornerBand, span: kDragCornerSpan, offScreen: kDragOffScreenRatio)
 }
 
 /// The preferences behind macOS's own tiling of windows dragged to screen edges (macOS 15 and later).
