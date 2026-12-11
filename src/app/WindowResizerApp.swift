@@ -3,7 +3,12 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DragSnapSettings.appDidLaunch()
         WindowResizerService.shared.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DragSnapSettings.appWillQuit()
     }
 }
 

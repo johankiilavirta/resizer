@@ -17,6 +17,7 @@ SWIFT_SOURCES=(
     src/core/Snapshot.swift
     src/core/WindowActions.swift
     src/core/WindowCarousel.swift
+    src/core/WindowDragSnap.swift
     src/core/WindowResizerService.swift
     src/app/main.swift
     src/app/WindowResizerApp.swift
