@@ -160,18 +160,14 @@ private let kDragStayEdgePx: CGFloat = 28
 private let kDragStayCornerPx: CGFloat = 110
 private let kDragStayCornerSpan: CGFloat = 0.32
 private let kDragStayCornerBand: CGFloat = 0.32
-private let kDragOffScreenRatio: CGFloat = 0.4
-private let kDragStayOffScreenRatio: CGFloat = 0.3
 
 /// Where a window dragged until the cursor is `cursor` would snap on `screen` (all in AX coordinates).
 /// Only the cursor decides, as in Windows: along the left and right edges the upper and lower quarters
 /// give quadrants and the middle gives a half; along the top edge the outer quarters of the width give
 /// quadrants and the middle half gives the full screen; a square in each corner also gives a quadrant.
-/// `window` and `visible`, when given, treat a window hanging at least 40% off the left or right as the
-/// cursor being on that edge for a half only, never a quadrant or the full screen. Edges shared with a
-/// neighboring display never snap, and `current` keeps the zone sticky while the cursor drifts.
-func dragSnapPlacement(cursor: CGPoint, screen: CGRect, neighbors: [CGRect] = [], current: Placement? = nil,
-                       window: CGRect? = nil, visible: CGRect? = nil) -> Placement? {
+/// Edges shared with a neighboring display never snap, and `current` keeps the zone sticky while the
+/// cursor drifts.
+func dragSnapPlacement(cursor: CGPoint, screen: CGRect, neighbors: [CGRect] = [], current: Placement? = nil) -> Placement? {
     guard screen.insetBy(dx: -1, dy: -1).contains(cursor) else { return nil }
 
     let left = !neighbors.contains { abs($0.maxX - screen.minX) <= 1 && cursor.y >= $0.minY && cursor.y <= $0.maxY }
@@ -179,16 +175,9 @@ func dragSnapPlacement(cursor: CGPoint, screen: CGRect, neighbors: [CGRect] = []
     let top = !neighbors.contains { abs($0.maxY - screen.minY) <= 1 && cursor.x >= $0.minX && cursor.x <= $0.maxX }
     let bottom = !neighbors.contains { abs($0.minY - screen.maxY) <= 1 && cursor.x >= $0.minX && cursor.x <= $0.maxX }
 
-    func zone(edge: CGFloat, corner: CGFloat, band: CGFloat, span: CGFloat, offScreen: CGFloat) -> Placement? {
-        var offLeft = false, offRight = false
-        if let window, let visible, window.width > 0 {
-            offLeft = max(0, visible.minX - window.minX) / window.width >= offScreen
-            offRight = max(0, window.maxX - visible.maxX) / window.width >= offScreen
-        }
+    func zone(edge: CGFloat, corner: CGFloat, band: CGFloat, span: CGFloat) -> Placement? {
         let onLeft = cursor.x <= screen.minX + edge
         let onRight = cursor.x >= screen.maxX - edge
-        let atLeft = onLeft || offLeft
-        let atRight = onRight || offRight
         let atTop = cursor.y <= screen.minY + edge
         let atBottom = cursor.y >= screen.maxY - edge
         let inTopBand = cursor.y <= screen.minY + screen.height * band
@@ -204,16 +193,125 @@ func dragSnapPlacement(cursor: CGPoint, screen: CGRect, neighbors: [CGRect] = []
         if right && top && ((onRight && inTopBand) || (nearRight && nearTop) || (atTop && spanRight)) { return .topRight }
         if left && bottom && ((onLeft && inBottomBand) || (nearLeft && nearBottom) || (atBottom && spanLeft)) { return .bottomLeft }
         if right && bottom && ((onRight && inBottomBand) || (nearRight && nearBottom) || (atBottom && spanRight)) { return .bottomRight }
-        if left && atLeft { return .left }
-        if right && atRight { return .right }
+        if left && onLeft { return .left }
+        if right && onRight { return .right }
         if top && atTop { return .full }
         return nil
     }
 
-    if let current, zone(edge: kDragStayEdgePx, corner: kDragStayCornerPx, band: kDragStayCornerBand, span: kDragStayCornerSpan, offScreen: kDragStayOffScreenRatio) == current {
+    if let current, zone(edge: kDragStayEdgePx, corner: kDragStayCornerPx, band: kDragStayCornerBand, span: kDragStayCornerSpan) == current {
         return current
     }
-    return zone(edge: kDragEdgePx, corner: kDragCornerPx, band: kDragCornerBand, span: kDragCornerSpan, offScreen: kDragOffScreenRatio)
+    return zone(edge: kDragEdgePx, corner: kDragCornerPx, band: kDragCornerBand, span: kDragCornerSpan)
+}
+
+private let kIntentWindow: TimeInterval = 0.12
+private let kIntentMinSpeed: CGFloat = 250
+private let kIntentLookahead: TimeInterval = 0.12
+private let kIntentMaxReach: CGFloat = 240
+private let kIntentSingleHeading: CGFloat = 0.4
+private let kIntentCornerHeading: CGFloat = 0.2
+
+private struct Sides: OptionSet {
+    let rawValue: Int
+    static let left = Sides(rawValue: 1)
+    static let right = Sides(rawValue: 2)
+    static let top = Sides(rawValue: 4)
+    static let bottom = Sides(rawValue: 8)
+}
+
+private extension Placement {
+    var sides: Sides {
+        switch self {
+        case .left: return .left
+        case .right: return .right
+        case .top: return .top
+        case .bottom: return .bottom
+        case .full: return .top
+        case .topLeft: return [.top, .left]
+        case .topRight: return [.top, .right]
+        case .bottomLeft: return [.bottom, .left]
+        case .bottomRight: return [.bottom, .right]
+        }
+    }
+
+    init?(sides: Sides) {
+        switch sides {
+        case .left: self = .left
+        case .right: self = .right
+        case .top: self = .full
+        case [.top, .left]: self = .topLeft
+        case [.top, .right]: self = .topRight
+        case [.bottom, .left]: self = .bottomLeft
+        case [.bottom, .right]: self = .bottomRight
+        default: return nil
+        }
+    }
+}
+
+/// Infers where a window drag is headed. A cursor already in a zone snaps there. Otherwise the cursor's
+/// recent velocity is projected a short way ahead, and the zone the projected point lands in is used if
+/// the direction of travel agrees with it, so a flick toward a corner previews before the cursor
+/// arrives. A projection that only partly agrees keeps the sides it agrees with: sliding left along the
+/// top gives the left half, not the corner. Standing still or moving slowly never projects.
+struct DragIntent {
+    private var samples: [(point: CGPoint, time: TimeInterval)] = []
+    private(set) var placement: Placement?
+
+    mutating func reset() {
+        samples = []
+        placement = nil
+    }
+
+    mutating func update(cursor: CGPoint, time: TimeInterval, screen: CGRect, neighbors: [CGRect] = []) -> Placement? {
+        samples.append((cursor, time))
+        samples.removeAll { time - $0.time > kIntentWindow }
+
+        if let direct = dragSnapPlacement(cursor: cursor, screen: screen, neighbors: neighbors, current: placement) {
+            placement = direct
+            return direct
+        }
+        placement = projectedPlacement(cursor: cursor, screen: screen, neighbors: neighbors)
+        return placement
+    }
+
+    private func velocity() -> CGVector? {
+        guard let first = samples.first, let last = samples.last, last.time - first.time >= 0.016 else { return nil }
+        let dt = CGFloat(last.time - first.time)
+        return CGVector(dx: (last.point.x - first.point.x) / dt, dy: (last.point.y - first.point.y) / dt)
+    }
+
+    private func projectedPlacement(cursor: CGPoint, screen: CGRect, neighbors: [CGRect]) -> Placement? {
+        guard let v = velocity() else { return nil }
+        let speed = hypot(v.dx, v.dy)
+        guard speed >= kIntentMinSpeed else { return nil }
+
+        let reach = min(speed * CGFloat(kIntentLookahead), kIntentMaxReach)
+        let heading = CGVector(dx: v.dx / speed, dy: v.dy / speed)
+        let target = CGPoint(
+            x: min(max(cursor.x + heading.dx * reach, screen.minX), screen.maxX),
+            y: min(max(cursor.y + heading.dy * reach, screen.minY), screen.maxY)
+        )
+        guard let zone = dragSnapPlacement(cursor: target, screen: screen, neighbors: neighbors, current: placement) else { return nil }
+
+        func toward(_ side: Sides) -> CGFloat {
+            switch side {
+            case .left: return -heading.dx
+            case .right: return heading.dx
+            case .top: return -heading.dy
+            default: return heading.dy
+            }
+        }
+        let wanted = zone.sides
+        let needed = wanted.rawValue.nonzeroBitCount > 1 ? kIntentCornerHeading : kIntentSingleHeading
+        var kept: Sides = []
+        for side in [Sides.left, .right, .top, .bottom] where wanted.contains(side) && toward(side) >= needed {
+            kept.insert(side)
+        }
+        if kept == wanted { return zone }
+        if kept.rawValue.nonzeroBitCount == 1, toward(kept) < kIntentSingleHeading { return nil }
+        return Placement(sides: kept)
+    }
 }
 
 /// The preferences behind macOS's own tiling of windows dragged to screen edges (macOS 15 and later).

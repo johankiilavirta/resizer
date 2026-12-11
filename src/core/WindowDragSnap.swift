@@ -19,6 +19,8 @@ private final class DragSession {
     var placement: Placement?
     var visible = CGRect.zero
     var windowFrame: CGRect?
+    var intent = DragIntent()
+    var settle: DispatchWorkItem?
     var reading = false
 
     init(start: CGPoint) {
@@ -191,7 +193,7 @@ final class WindowDragSnap {
         hypot(max(rect.minX - point.x, 0, point.x - rect.maxX), max(rect.minY - point.y, 0, point.y - rect.maxY))
     }
 
-    private func update(_ session: DragSession, cursor: CGPoint) {
+    private func update(_ session: DragSession, cursor: CGPoint, settling: Bool = false) {
         guard let screen = screen(at: NSEvent.mouseLocation) else {
             hideTarget(session)
             return
@@ -200,9 +202,9 @@ final class WindowDragSnap {
         let screenFrame = flipY(screen.frame, primaryScreenHeight: primaryHeight)
         let neighbors = NSScreen.screens.filter { $0 != screen }.map { flipY($0.frame, primaryScreenHeight: primaryHeight) }
         let visible = flipY(screen.visibleFrame, primaryScreenHeight: primaryHeight)
-        let byCursor = dragSnapPlacement(cursor: cursor, screen: screenFrame, neighbors: neighbors, current: session.placement,
-                                         window: session.windowFrame, visible: visible)
-        guard let placement = byCursor else {
+        let intent = session.intent.update(cursor: cursor, time: ProcessInfo.processInfo.systemUptime, screen: screenFrame, neighbors: neighbors)
+        if !settling { scheduleSettle(session) }
+        guard let placement = intent else {
             hideTarget(session)
             return
         }
@@ -211,6 +213,18 @@ final class WindowDragSnap {
         session.visible = visible
         let target = flipY(placementFrame(visible: visible, placement: placement), primaryScreenHeight: primaryHeight)
         overlay.show(frame: target.insetBy(dx: kOverlayInset, dy: kOverlayInset))
+    }
+
+    /// A cursor that stops sends no more events, so re-evaluate shortly after the last one to drop a
+    /// preview that was only a projection.
+    private func scheduleSettle(_ session: DragSession) {
+        session.settle?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.session === session, session.state == .windowDrag else { return }
+            self.update(session, cursor: self.axPoint(NSEvent.mouseLocation), settling: true)
+        }
+        session.settle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: work)
     }
 
     private func hideTarget(_ session: DragSession) {

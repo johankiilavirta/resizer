@@ -584,23 +584,46 @@ func testDragSnapPlacement() {
     expect(zone(0, 300, on: primary, beside: secondary) == .left)
 }
 
-func testWindowOffScreenDrag() {
+func testDragIntent() {
     let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
-    let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
-    func zone(_ window: CGRect, _ x: CGFloat, _ y: CGFloat, current: Placement? = nil) -> Placement? {
-        dragSnapPlacement(cursor: CGPoint(x: x, y: y), screen: screen, current: current, window: window, visible: visible)
+
+    func drag(from start: CGPoint, velocity: CGVector, seconds: Double, restFor rest: Double = 0) -> Placement? {
+        var intent = DragIntent()
+        var result: Placement?
+        var t = 0.0
+        while t <= seconds {
+            let point = CGPoint(x: start.x + velocity.dx * t, y: start.y + velocity.dy * t)
+            result = intent.update(cursor: point, time: t, screen: screen)
+            t += 0.016
+        }
+        if rest > 0 {
+            let end = CGPoint(x: start.x + velocity.dx * seconds, y: start.y + velocity.dy * seconds)
+            var r = 0.0
+            while r <= rest {
+                result = intent.update(cursor: end, time: seconds + r, screen: screen)
+                r += 0.016
+            }
+        }
+        return result
     }
 
-    expect(zone(CGRect(x: -400, y: 200, width: 800, height: 600), 100, 450) == .left, "half off the left, cursor still inside")
-    expect(zone(CGRect(x: -100, y: 200, width: 800, height: 600), 100, 450) == nil, "only a little off")
-    expect(zone(CGRect(x: 1100, y: 200, width: 800, height: 600), 1300, 450) == .right)
-    expect(zone(CGRect(x: 100, y: 200, width: 800, height: 600), 400, 450) == nil, "fully on screen")
-    expect(zone(CGRect(x: -400, y: 25, width: 800, height: 600), 150, 150) == .left, "high cursor with the window off the side is a half, not a quadrant")
-    expect(zone(CGRect(x: -400, y: 25, width: 800, height: 600), 150, 300) == .left, "window top at the menu bar never means full screen")
-    expect(zone(CGRect(x: 320, y: 25, width: 800, height: 600), 700, 300) == nil, "window at the top alone does nothing")
-    expect(zone(CGRect(x: -400, y: 200, width: 800, height: 600), 150, 450, current: .left) == .left)
-    expect(zone(CGRect(x: -250, y: 200, width: 800, height: 600), 300, 450, current: .left) == .left, "sticky once active")
-    expect(zone(CGRect(x: -250, y: 200, width: 800, height: 600), 300, 450) == nil)
+    expect(drag(from: CGPoint(x: 700, y: 450), velocity: CGVector(dx: -1500, dy: -1500), seconds: 0.30) == .topLeft, "flick toward the top-left corner previews before arriving")
+    expect(drag(from: CGPoint(x: 700, y: 450), velocity: CGVector(dx: 1500, dy: 1500), seconds: 0.30) == .bottomRight, "flick toward the bottom-right corner")
+    expect(drag(from: CGPoint(x: 700, y: 450), velocity: CGVector(dx: -1500, dy: 1500), seconds: 0.30) == .bottomLeft, "flick toward the bottom-left corner")
+    expect(drag(from: CGPoint(x: 700, y: 450), velocity: CGVector(dx: -1800, dy: 0), seconds: 0.30) == .left, "flick left")
+    expect(drag(from: CGPoint(x: 700, y: 450), velocity: CGVector(dx: 1800, dy: 0), seconds: 0.30) == .right, "flick right")
+    expect(drag(from: CGPoint(x: 700, y: 500), velocity: CGVector(dx: 0, dy: -1800), seconds: 0.26) == .full, "flick straight up")
+
+    expect(drag(from: CGPoint(x: 700, y: 120), velocity: CGVector(dx: -1200, dy: 0), seconds: 0.5) == .left, "sliding left with the cursor high is a half, not a quadrant or full screen")
+    expect(drag(from: CGPoint(x: 700, y: 120), velocity: CGVector(dx: -1200, dy: -150), seconds: 0.5) == .left, "mostly left, slightly up")
+    expect(drag(from: CGPoint(x: 300, y: 400), velocity: CGVector(dx: 1500, dy: 0), seconds: 0.10) == nil, "crossing the middle never previews")
+    expect(drag(from: CGPoint(x: 700, y: 450), velocity: CGVector(dx: -1500, dy: -1500), seconds: 0.22, restFor: 0.2) == nil, "stopping short drops the projected preview")
+    expect(drag(from: CGPoint(x: 700, y: 450), velocity: CGVector(dx: -100, dy: -100), seconds: 1.0) == nil, "slow drifts never project")
+    expect(drag(from: CGPoint(x: 100, y: 450), velocity: CGVector(dx: 1500, dy: 0), seconds: 0.20) == nil, "moving away from an edge")
+
+    var intent = DragIntent()
+    expect(intent.update(cursor: CGPoint(x: 5, y: 450), time: 0, screen: screen) == .left, "an idle cursor on the edge still snaps")
+    expect(intent.update(cursor: CGPoint(x: 5, y: 120), time: 0.016, screen: screen) == .topLeft)
 }
 
 func testTilingPreferences() {
@@ -652,7 +675,7 @@ enum WindowResizerTests {
         testQuadrantPlacements()
         testVisibilityOrdering()
         testDragSnapPlacement()
-        testWindowOffScreenDrag()
+        testDragIntent()
         testTilingPreferences()
         testOcclusion()
         testSnapshotDisplayMapping()
