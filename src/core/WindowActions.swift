@@ -325,6 +325,7 @@ final class WindowActions {
     }
 
     private func sortFrontToBack(_ states: inout [WindowState]) {
+        guard states.count > 1 else { return }
         let order = onScreenWindowIDs()
         var rank: [CGWindowID: Int] = [:]
         rank.reserveCapacity(order.count)

@@ -58,6 +58,9 @@ struct DragIntent {
     let start: CGPoint
     private var placement: Placement?
     private var turn: CornerTurn?
+    private var slidingOnSide = false
+    private static let edge: CGFloat = 20
+    private static let release: CGFloat = 40
     private var horizontalTravel = Travel()
     private var verticalTravel = Travel()
     private(set) var display: CGRect?
@@ -83,6 +86,7 @@ struct DragIntent {
             ?? screens.first { $0.insetBy(dx: -1, dy: -1).contains(cursor) }
         if screen != display {
             display = screen
+            slidingOnSide = false
             turn = nil
             horizontalTravel = Travel()
             verticalTravel = Travel()
@@ -123,25 +127,45 @@ struct DragIntent {
         cursor: CGPoint, original: CGRect?, screen: CGRect, screens: [CGRect]
     ) -> Placement? {
         let visible = workArea
-        let pointer = zone(cursor, in: screen)
         let dx = cursor.x - start.x
         let dy = cursor.y - start.y
+        // Once the pointer reaches the middle of the physical edge, follow
+        // that edge directly. The window may be far below its original frame.
+        let sideDistance = min(cursor.x - screen.minX, screen.maxX - cursor.x)
+        let towardEdge = cursor.x < screen.midX ? -dx : dx
+        if sideDistance > Self.release {
+            slidingOnSide = false
+        } else if sideDistance <= Self.edge, abs(cursor.y - screen.midY) <= screen.height * 0.20,
+                  towardEdge >= 64 || turn == nil {
+            slidingOnSide = true
+        }
+        let pointer = zone(cursor, in: screen)
         let horizontal = horizontalTravel.update(dx, cross: dy)
         let vertical = verticalTravel.update(dy, cross: dx)
         guard let original, original.width > 0, original.height > 0 else { return pointer }
-        // The pointer can always explicitly select a corner or maximize.
-        if let pointer, pointer != .left && pointer != .right {
+        // Keep the original grab point fixed without waiting for AX on every event.
+        let frame = original.offsetBy(dx: dx, dy: dy)
+        let left = frame.midX < visible.midX
+        let sideGap = left ? frame.minX - visible.minX : visible.maxX - frame.maxX
+
+        // A diagonal from a high title bar can cross the top strip just
+        // before it reaches the corner. Keep one preview throughout that arc.
+        let topDistance = cursor.y - visible.minY
+        let nearMenu = topDistance <= 6 && sideDistance <= min(screen.width / 3, 500)
+        let risingDiagonally = dy <= -96 && sideGap <= 24 &&
+            topDistance <= min(visible.height / 4, 240) && sideDistance <= min(screen.width / 4, 420)
+        if !slidingOnSide, horizontal, vertical, towardEdge >= 64, dy <= -18, nearMenu || risingDiagonally {
+            turn = nil
+            return cursor.x < screen.midX ? .topLeft : .topRight
+        }
+        if let pointer, slidingOnSide || (pointer != .left && pointer != .right) {
             turn = nil
             return pointer
         }
 
-        // Keep the original grab point fixed without waiting for AX on every event.
-        let frame = original.offsetBy(dx: dx, dy: dy)
-        let left = frame.midX < visible.midX
         let top = dy < 0
         let half: Placement = left ? .left : .right
         let corner: Placement = top ? (left ? .topLeft : .topRight) : (left ? .bottomLeft : .bottomRight)
-        let sideGap = left ? frame.minX - visible.minX : visible.maxX - frame.maxX
         let endGap = top ? frame.minY - visible.minY : visible.maxY - frame.maxY
         let towardSide = left ? -dx : dx
         let holding = placement == corner
@@ -163,7 +187,8 @@ struct DragIntent {
         let alongside = frame.width <= visible.width * 0.75 && towardSide >= -24
         let nearEdge: CGFloat = holding ? 48 : 24
         let verticalTravelNeeded = min(visible.height * 0.15, 160)
-        if horizontal && vertical && (alongside || towardSide >= 64),
+        let aimingUp = top && towardSide < 64 && sideDistance > cornerSpan(screen)
+        if horizontal && vertical && !aimingUp && (alongside || towardSide >= 64),
            sideGap <= nearEdge, endGap <= nearEdge,
            abs(dy) >= verticalTravelNeeded - (holding ? 32 : 0),
            !shared {
@@ -245,6 +270,10 @@ struct DragIntent {
         }
     }
 
+    private func cornerSpan(_ screen: CGRect) -> CGFloat {
+        min(screen.width * 0.18, 224)
+    }
+
     private func zone(_ p: CGPoint, in screen: CGRect) -> Placement? {
         let left = p.x < screen.midX
         let top = p.y < screen.midY
@@ -255,20 +284,20 @@ struct DragIntent {
 
         // Enter close to the edge, leave further out. Give adjacent targets a
         // little overlap so a few points of jitter cannot alternate two previews.
-        let edge: CGFloat = 20
-        let release: CGFloat = 40
+        let edge = Self.edge
+        let release = Self.release
         let holding = placement == corner
         let side = x <= (holding || placement == half ? release : edge)
         let end = y <= (holding || (top && placement == .full) ? release : edge)
         let alongSide = min(screen.height * 0.16, 160) + (holding ? 16 : placement == half ? -16 : 0)
-        let alongEnd = min(screen.width * 0.18, 224) + (holding ? 16 : placement == .full ? -16 : 0)
+        let alongEnd = cornerSpan(screen) + (holding ? 16 : placement == .full ? -16 : 0)
         let radius: CGFloat = holding ? 84 : 64
 
         // A title bar often starts high on screen. Moving straight across should
         // give a half. Aim up/down a little or touch the end to choose a quarter.
         let towardEnd = top ? start.y - p.y : p.y - start.y
         if (side && y <= alongSide) || (end && x <= alongEnd) || (x <= radius && y <= radius) {
-            if y <= (holding ? release : edge) || towardEnd >= (holding ? 10 : 24) { return corner }
+            if slidingOnSide || y <= (holding ? release : edge) || towardEnd >= (holding ? 10 : 24) { return corner }
         }
         if side { return half }
         if top && end { return .full }
@@ -339,6 +368,7 @@ private final class DragSession {
     var phase = Phase.waiting
 
     var source: DragSource?
+    var checkedEarly = false
     var releasedAt: TimeInterval?
     var bypass = false
     var wakeup: DispatchWorkItem?
@@ -434,26 +464,34 @@ final class WindowDragSnap {
             }
         }
 
-        guard session.source != nil else { return }
-        guard let placement else {
-            session.target = nil
-            overlay.hide()
-            if releasing { cancel() }
-            return
-        }
-        let target = placementFrame(visible: session.intent.workArea, placement: placement)
-        session.target = target
-        if releasing {
-            overlay.hide()
+        guard let source = session.source else { return }
+        let previousTarget = session.target
+        session.target = placement.map { placementFrame(visible: session.intent.workArea, placement: $0) }
+        if let released = session.releasedAt {
+            guard session.target != nil else { cancel(); return }
+            if session.target == previousTarget {
+                overlay.finish()
+            } else {
+                overlay.hide()
+            }
             session.wakeup?.cancel()
             session.phase = .released
-            // Let the app finish its native drag. A slow initial lookup
-            // may already have consumed the entire delay.
-            let elapsed = now - (session.releasedAt ?? now)
-            checkWindow(session, after: max(0, 0.03 - elapsed))
-        } else if session.phase == .dragging {
+            // Give the native mouse-up one frame to finish. The outline stays
+            // in place until the frame is applied, including the final AX check.
+            checkWindow(session, after: max(0, 1.0 / 60 - (now - released)))
+            return
+        }
+        if session.target == nil { overlay.hide() }
+        if session.phase == .dragging, let target = session.target {
             overlay.show(frame: flipY(target, primaryScreenHeight: height))
         } else if session.phase == .waiting {
+            // Confirm likely title-bar drags before the first preview. Content
+            // drags outside this band are still eligible at a real target.
+            let start = session.intent.start
+            let inTitleBar = (0...64).contains(start.y - source.original.minY)
+            let moved = hypot(session.cursor.x - start.x, session.cursor.y - start.y) >= 16
+            guard session.target != nil || (!session.checkedEarly && !session.bypass && inTitleBar && moved) else { return }
+            session.checkedEarly = true
             session.phase = .checking
             checkWindow(session, after: 0)
         }
@@ -501,17 +539,42 @@ final class WindowDragSnap {
 private final class DragSnapOverlay {
     private lazy var panel = makePanel()
     private var shownFrame: CGRect?
+    private var feedback: DispatchWorkItem?
 
     func show(frame: CGRect) {
         guard shownFrame != frame else { return }
-        // Move immediately. Animating between halves would show a third frame
-        // that the window could never actually occupy.
+        // Keep the destination exact from the first frame. Soften only the
+        // fill, leaving a clear outline even during a quick change of mind.
         panel.setFrame(frame.insetBy(dx: 4, dy: 4), display: true)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = panel.contentView?.layer {
+            let tint = CABasicAnimation(keyPath: "backgroundColor")
+            tint.fromValue = NSColor.controlAccentColor.withAlphaComponent(0.035).cgColor
+            tint.toValue = layer.backgroundColor
+            tint.duration = 0.09
+            layer.add(tint, forKey: "snapTint")
+        }
         if shownFrame == nil { panel.orderFrontRegardless() }
         shownFrame = frame
+        feedback?.cancel()
+        let tick = DispatchWorkItem {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        feedback = tick
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: tick)
+    }
+
+    func finish() {
+        feedback?.cancel()
+        guard shownFrame != nil else { return }
+        // Bound the hold if the destination app stops answering.
+        let timeout = DispatchWorkItem { [weak self] in self?.hide() }
+        feedback = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: timeout)
     }
 
     func hide() {
+        feedback?.cancel()
+        feedback = nil
         guard shownFrame != nil else { return }
         panel.orderOut(nil)
         shownFrame = nil
@@ -535,7 +598,7 @@ private final class DragSnapOverlay {
         let accent = NSColor.controlAccentColor
         surface.layer?.cornerRadius = 12
         surface.layer?.cornerCurve = .continuous
-        surface.layer?.backgroundColor = accent.withAlphaComponent(0.18).cgColor
+        surface.layer?.backgroundColor = accent.withAlphaComponent(contrast ? 0.18 : 0.12).cgColor
         surface.layer?.borderWidth = contrast ? 4 : 2
         surface.layer?.borderColor = accent.cgColor
 

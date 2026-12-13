@@ -798,6 +798,60 @@ func testChangingDragDirection() {
     }
 }
 
+func testSteeringAlongEdges() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let visible = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    let frames = [
+        visible,
+        CGRect(x: 0, y: 33, width: 756, height: 869),
+        CGRect(x: 0, y: 467, width: 756, height: 435),
+        CGRect(x: 260, y: 150, width: 980, height: 600)
+    ]
+    for right in [false, true] {
+        let upper: Placement = right ? .topRight : .topLeft
+        let lower: Placement = right ? .bottomRight : .bottomLeft
+        let half: Placement = right ? .right : .left
+        let edge: CGFloat = right ? screen.maxX - 1 : 0
+        for frame in frames {
+            let original = right ? frame.offsetBy(dx: screen.maxX - frame.maxX - frame.minX, dy: 0) : frame
+            let start = CGPoint(x: original.midX, y: original.minY + 20)
+            var intent = DragIntent(start: start)
+            func move(_ x: CGFloat, _ y: CGFloat) -> Placement? {
+                intent.update(cursor: CGPoint(x: x, y: y), time: 0, screens: [screen],
+                              original: original, visibleFrame: { _ in visible })
+            }
+
+            // A single diagonal should not cycle through half, fill, quarter.
+            for count in [1, 12, 120] {
+                intent = DragIntent(start: start)
+                var previews: [Placement?] = []
+                for i in 1...count {
+                    let t = CGFloat(i) / CGFloat(count)
+                    let result = move(start.x + (edge - start.x) * t, start.y * (1 - t))
+                    if result != (previews.last ?? nil) { previews.append(result) }
+                }
+                expect(previews == [upper], "one diagonal, one preview from \(original)")
+            }
+
+            intent = DragIntent(start: start)
+            expect(move(start.x, 0) == .full, "a vertical pull at the top center fills")
+            intent = DragIntent(start: start)
+            _ = move(edge + (right ? -100 : 100), 350)
+            expect(move(edge, 490) == half, "the side midpoint wins over window overhang")
+            expect(move(edge, 910) == lower)
+            expect(move(edge, 480) == half)
+            expect(move(edge, 112) == upper)
+            expect(move(edge, 460) == half)
+        }
+    }
+
+    // A diagonal wholly inside the desktop should never light up a corner.
+    let small = CGRect(x: 600, y: 475, width: 350, height: 300)
+    var free = DragIntent(start: CGPoint(x: 740, y: 495))
+    expect(free.update(cursor: CGPoint(x: 340, y: 180), time: 1, screens: [screen],
+                       original: small, visibleFrame: { _ in visible }) == nil)
+}
+
 func testDragAcrossDisplays() {
     let a = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let b = CGRect(x: 1440, y: -200, width: 1920, height: 1080)
@@ -898,6 +952,7 @@ enum WindowResizerTests {
         testWindowOverhang()
         testDragWindowCorners()
         testChangingDragDirection()
+        testSteeringAlongEdges()
         testDragAcrossDisplays()
         testWindowMotion()
         testTilingPreferences()
