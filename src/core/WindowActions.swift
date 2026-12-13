@@ -769,6 +769,14 @@ final class WindowActions {
         actionsLog.notice("Picker: opened \(ordered.count) window(s) in \(elapsedMs) ms")
     }
 
+    func snapDraggedWindow(_ window: Window, from original: CGRect, current: CGRect, to target: CGRect) {
+        if target != original {
+            pushUndo([window], known: [window: WindowGeometry(frame: original, minimized: false)])
+        }
+        moveWindow(window, to: target, from: current)
+        noteFocusedWindow(window)
+    }
+
     func recentWindow(_ number: Int) -> Window? {
         let current = frontmostWindow()
         var n = 0

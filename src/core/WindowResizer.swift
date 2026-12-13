@@ -152,6 +152,39 @@ func placementFrame(visible: CGRect, placement: Placement) -> CGRect {
     return target
 }
 
+/// The preferences behind macOS's own tiling of windows dragged to screen edges (macOS 15 and later).
+struct TilingPreferences {
+    static let keys = ["EnableTilingByEdgeDrag", "EnableTopTilingByEdgeDrag", "EnableTilingOptionAccelerator"]
+
+    var domain = "com.apple.WindowManager" as CFString
+
+    /// The values that are set explicitly. A missing key means the macOS default.
+    func capture() -> [String: Bool] {
+        CFPreferencesAppSynchronize(domain)
+        var values: [String: Bool] = [:]
+        for key in Self.keys {
+            if let value = CFPreferencesCopyAppValue(key as CFString, domain) as? Bool { values[key] = value }
+        }
+        return values
+    }
+
+    func disable() {
+        for key in Self.keys { set(key, false) }
+        CFPreferencesAppSynchronize(domain)
+    }
+
+    func restore(_ saved: [String: Bool]) {
+        for key in Self.keys { set(key, saved[key]) }
+        CFPreferencesAppSynchronize(domain)
+    }
+
+    private func set(_ key: String, _ value: Bool?) {
+        var object: CFBoolean?
+        if let value { object = value ? kCFBooleanTrue : kCFBooleanFalse }
+        CFPreferencesSetAppValue(key as CFString, object, domain)
+    }
+}
+
 func isFramePlaced(_ frame: CGRect, visible: CGRect, placement: Placement) -> Bool {
     guard visible.width > 0, visible.height > 0 else { return false }
     let target = placementFrame(visible: visible, placement: placement)
@@ -387,6 +420,30 @@ private func setWindowFrame(_ w: Window, _ frame: CGRect, currentFrame: CGRect? 
         ok = applyWindowFrame(w, frame, currentFrame: currentFrame, knownNotMinimized: knownNotMinimized)
     }
     return ok
+}
+
+func windowAtPoint(_ point: CGPoint) -> Window? {
+    var element: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success,
+          let element else {
+        return nil
+    }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success, pid != getpid() else { return nil }
+    if let window = windowFromElement(element) { return window }
+
+    var owner: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &owner) == .success,
+          let owner,
+          CFGetTypeID(owner) == AXUIElementGetTypeID() else {
+        return nil
+    }
+    return windowFromElement(owner as! AXUIElement)
+}
+
+@discardableResult
+func moveWindow(_ w: Window, to frame: CGRect, from current: CGRect?) -> Bool {
+    setWindowFrame(w, frame, currentFrame: current, knownNotMinimized: true)
 }
 
 func raiseWindow(_ w: Window) {

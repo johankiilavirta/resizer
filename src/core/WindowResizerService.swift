@@ -19,6 +19,7 @@ final class WindowResizerService {
     static let shared = WindowResizerService()
 
     private let carousel = WindowCarousel()
+    private let dragSnap = WindowDragSnap()
     private var config: KeybindingConfigData = .defaults
     private var paused = false
     private var hotKeys: [EventHotKeyRef] = []
@@ -37,6 +38,11 @@ final class WindowResizerService {
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 1.0)
 
+        dragSnap.isEnabled = { [weak self] in
+            guard let self else { return false }
+            return DragSnapSettings.isEnabled && !self.paused && !self.carousel.isVisible
+        }
+        dragSnap.start()
         carousel.onPick = { picks in WindowActions.shared.pickWindows(picks) }
         carousel.onVisibilityChange = { [weak self] visible in self?.pickerVisibilityChanged(visible) }
 
@@ -72,6 +78,7 @@ final class WindowResizerService {
     func setPaused(_ paused: Bool) {
         guard paused != self.paused else { return }
         self.paused = paused
+        if paused { dragSnap.cancel() }
         chordHeld = 0
         registerHotKeys()
     }
@@ -215,6 +222,7 @@ final class WindowResizerService {
     }
 
     private func pickerVisibilityChanged(_ visible: Bool) {
+        if visible { dragSnap.cancel() }
         if visible && pickerTap == nil {
             let mask: CGEventMask =
                 (1 << CGEventType.keyDown.rawValue) |

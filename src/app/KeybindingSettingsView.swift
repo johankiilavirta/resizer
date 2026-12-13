@@ -79,6 +79,7 @@ struct KeybindingSettingsView: View {
     @AppStorage("appAppearance") private var appearance: AppAppearance = .system
     @State private var showingResetConfirmation = false
     @State private var accessibilityTrusted = AXIsProcessTrusted()
+    @State private var dragSnapEnabled = DragSnapSettings.isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -111,6 +112,9 @@ struct KeybindingSettingsView: View {
         .background(WindowAppearanceBinder(appearance: appearance.nsAppearance))
         .onAppear {
             accessibilityTrusted = AXIsProcessTrusted()
+            if #available(macOS 15.0, *) {
+                dragSnapEnabled = DragSnapSettings.isEnabled
+            }
         }
         .task(id: accessibilityTrusted) {
             while !accessibilityTrusted && !Task.isCancelled {
@@ -147,6 +151,32 @@ struct KeybindingSettingsView: View {
             Spacer()
 
             HStack(spacing: 2) {
+                Button {
+                    dragSnapEnabled.toggle()
+                    DragSnapSettings.setEnabled(dragSnapEnabled)
+                } label: {
+                    ZStack {
+                        Image(systemName: "macwindow")
+                            .font(.system(size: 12, weight: .medium))
+                        if !dragSnapEnabled {
+                            Capsule()
+                                .frame(width: 17, height: 1.4)
+                                .rotationEffect(.degrees(45))
+                        }
+                    }
+                    .compositingGroup()
+                    .opacity(dragSnapEnabled ? 1.0 : 0.5)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Snap windows by dragging")
+                .accessibilityValue(dragSnapEnabled ? "On" : "Off")
+                .help(dragSnapEnabled
+                      ? "Drag to a side for half, a corner for a quarter, or the top to fill. Hold Option to move freely. Click to restore macOS tiling."
+                      : "Turn on drag snapping. This replaces macOS tiling while WindowResizer is running.")
+
                 Button { appearance = appearance.next } label: {
                     Image(systemName: appearance.icon)
                         .font(.system(size: 12, weight: .medium))
