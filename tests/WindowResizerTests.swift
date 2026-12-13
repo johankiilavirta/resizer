@@ -53,6 +53,57 @@ func testPlacementFrames() {
     expect(rectNear(placementFrame(visible: visible, placement: .full), visible))
 }
 
+func testSnapAtDock() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let visible = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    var intent = DragIntent(start: CGPoint(x: 560, y: 53))
+    let placement = intent.update(
+        cursor: CGPoint(x: 126, y: 772), time: 1, screens: [screen],
+        original: CGRect(x: 0, y: 33, width: 756, height: 868), visibleFrame: { _ in visible }
+    )
+    expect(placement == .bottomLeft)
+    expect(intent.previewFrame(for: .bottomLeft) == CGRect(x: 0, y: 467, width: 756, height: 435))
+    expect(intent.previewFrame(for: .full) == CGRect(x: 0, y: 33, width: 1512, height: 868))
+
+    for zone: Placement in [.bottomLeft, .bottomRight, .bottom, .topLeft, .topRight, .left, .right, .full] {
+        let preview = intent.previewFrame(for: zone)
+        for height: CGFloat in [250, 435, 515, 868] {
+            var window = CGRect(x: -434, y: 752, width: 756, height: height)
+            let matched = applyFrame(preview, from: window, in: visible, move: {
+                window.origin = $0
+                return true
+            }, resize: { size in
+                // Ghostty accepts the AX write. At the boundary it can keep
+                // extending to the physical screen edge or stop a point short.
+                let belowDock = window.maxY > visible.maxY
+                window.size = size
+                if window.maxY == visible.maxY {
+                    window.size.height += belowDock ? screen.maxY - visible.maxY : -1
+                }
+                return true
+            }, read: { window })
+            expect(matched && window == preview && visible.contains(window), "\(zone) from height \(height)")
+        }
+    }
+
+    // If the app enforces a minimum, keep both edges on the usable display.
+    let external = visible.offsetBy(dx: -1512, dy: -300)
+    let target = placementFrame(visible: external, placement: .bottomRight)
+    var window = external
+    let matched = applyFrame(target, from: window, in: external, move: {
+        window.origin = $0
+        return true
+    }, resize: { _ in
+        window.size = CGSize(width: 800, height: 515)
+        return true
+    }, read: { window })
+    expect(!matched, "An accepted write with the wrong size is not an exact match")
+    expect(window.maxX == external.maxX && window.maxY == external.maxY)
+
+    _ = intent.update(cursor: CGPoint(x: 0, y: 400), time: 2, screens: [screen])
+    expect(intent.previewFrame(for: .full) == screen, "No clearance when the Dock is hidden")
+}
+
 func testPlacementDetection() {
     let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
     expect(isFramePlaced(CGRect(x: 0, y: 25, width: 720, height: 875), visible: visible, placement: .left))
@@ -944,6 +995,7 @@ enum WindowResizerTests {
     static func main() {
         testFlipY()
         testPlacementFrames()
+        testSnapAtDock()
         testPlacementDetection()
         testQuadrantPlacements()
         testVisibilityOrdering()
