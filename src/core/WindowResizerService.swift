@@ -78,6 +78,7 @@ final class WindowResizerService {
     func setPaused(_ paused: Bool) {
         guard paused != self.paused else { return }
         self.paused = paused
+        if paused { dragSnap.cancel() }
         chordHeld = 0
         registerHotKeys()
     }
@@ -221,6 +222,7 @@ final class WindowResizerService {
     }
 
     private func pickerVisibilityChanged(_ visible: Bool) {
+        if visible { dragSnap.cancel() }
         if visible && pickerTap == nil {
             let mask: CGEventMask =
                 (1 << CGEventType.keyDown.rawValue) |

@@ -171,9 +171,11 @@ struct KeybindingSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .accessibilityLabel("Snap windows by dragging")
+                .accessibilityValue(dragSnapEnabled ? "On" : "Off")
                 .help(dragSnapEnabled
-                      ? "Snap by dragging to screen edges: On (replaces macOS tiling)"
-                      : "Snap by dragging to screen edges: Off (macOS tiling is used)")
+                      ? "Drag to a side for half, a corner for a quarter, or the top to fill. Hold Option to move freely. Click to restore macOS tiling."
+                      : "Turn on drag snapping. This replaces macOS tiling while WindowResizer is running.")
 
                 Button { appearance = appearance.next } label: {
                     Image(systemName: appearance.icon)
