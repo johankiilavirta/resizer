@@ -72,6 +72,16 @@ struct DragIntent {
         self.start = start
     }
 
+    func previewFrame(for placement: Placement) -> CGRect {
+        var frame = placementFrame(visible: workArea, placement: placement)
+        // Full-height windows cannot move above the menu bar to resize.
+        // With a bottom Dock, AppKit can cap them one point short.
+        if let display, workArea.maxY < display.maxY, frame.height == workArea.height {
+            frame.size.height -= 1
+        }
+        return frame
+    }
+
     mutating func update(
         cursor: CGPoint, time: TimeInterval, screens: [CGRect],
         original: CGRect? = nil, bypass: Bool = false,
@@ -466,7 +476,7 @@ final class WindowDragSnap {
 
         guard let source = session.source else { return }
         let previousTarget = session.target
-        session.target = placement.map { placementFrame(visible: session.intent.workArea, placement: $0) }
+        session.target = placement.map { session.intent.previewFrame(for: $0) }
         if let released = session.releasedAt {
             guard session.target != nil else { cancel(); return }
             if session.target == previousTarget {
@@ -513,7 +523,9 @@ final class WindowDragSnap {
                     defer { self.cancel() }
                     guard case let .moved(window, original, current) = result,
                           let target = session.target, ProcessInfo.processInfo.systemUptime <= expires else { return }
-                    WindowActions.shared.snapDraggedWindow(window, from: original, current: current, to: target)
+                    WindowActions.shared.snapDraggedWindow(
+                        window, from: original, current: current, to: target, in: session.intent.workArea
+                    )
                     return
                 }
                 switch result {
@@ -545,7 +557,7 @@ private final class DragSnapOverlay {
         guard shownFrame != frame else { return }
         // Keep the destination exact from the first frame. Soften only the
         // fill, leaving a clear outline even during a quick change of mind.
-        panel.setFrame(frame.insetBy(dx: 4, dy: 4), display: true)
+        panel.setFrame(frame, display: true)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = panel.contentView?.layer {
             let tint = CABasicAnimation(keyPath: "backgroundColor")
             tint.fromValue = NSColor.controlAccentColor.withAlphaComponent(0.035).cgColor
