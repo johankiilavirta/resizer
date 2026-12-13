@@ -620,8 +620,10 @@ func testDragIntent() {
     expect(move(5, 302) == nil, "small motion on click is ignored")
     expect(move(5, 360) == .left)
     expect(intent.update(cursor: CGPoint(x: 5, y: 360), time: 1, screens: [screen], bypass: true) == nil)
+    expect(move(5, 360) == nil, "releasing Option without moving stays bypassed")
+    expect(move(12, 368) == nil, "microscopic hand jitter after Option stays bypassed")
     expect(move(32, 360) == nil, "Option clears the wider hold zone")
-    expect(move(5, 360) == .left, "releasing Option re-enables snapping")
+    expect(move(5, 360) == .left, "deliberate movement after releasing Option re-enables snapping")
     expect(move(10, 300) == nil, "returning to the grab point cancels")
 }
 
@@ -633,23 +635,35 @@ func testWindowOverhang() {
         intent.update(cursor: CGPoint(x: x, y: y), time: 0, screens: [screen], original: window, bypass: bypass)
     }
 
-    expect(move(540) == nil, "a small overhang leaves the window free")
-    expect(move(498) == .left, "a quarter of Ghostty is outside even though the pointer is far from the edge")
-    expect(move(507) == .left, "a little hand motion at the threshold doesn't flicker")
+    expect(move(640) == nil, "a small overhang leaves the window free")
+    expect(move(623) == .left, "pushing past an outer edge snaps even when grabbed on the far side")
+    expect(move(635) == .left, "a little hand motion at the threshold doesn't flicker")
     expect(move(100) == .left, "only 169 points remain visible, with the cursor at x=100")
     expect(move(100) == .left, "holding still keeps the preview")
     expect(move(161) == nil, "pulling back cancels even deep into the overhang")
     expect(move(100) == .left)
     expect(move(100, bypass: true) == nil)
+    expect(move(106) == nil, "microscopic drift after Option stays bypassed")
+    expect(move(140) == nil, "pulling back onto the desktop after Option does not re-snap")
     expect(move(100, 0) == .topLeft, "explicit corners win")
     expect(move(350, 0) == .full, "the top center still fills the desktop")
 
     intent = DragIntent(start: CGPoint(x: 687, y: 50))
     expect(move(100) == .left, "quick release without intermediate events")
     intent = DragIntent(start: CGPoint(x: 520, y: 50))
-    expect(move(331) == .left, "same overhang from another grab point")
-    expect(move(360) == nil, "back inside the exit threshold")
+    expect(move(456) == .left, "same overhang from another grab point")
+    expect(move(490) == nil, "back inside the exit threshold")
     expect(move(520, 900) == .bottomLeft, "a long vertical drag along the left side chooses a quarter")
+
+    // Grabbing the far side of a full-width or half-width window should snap
+    // with nearly the same push past the edge as grabbing the near side.
+    let full = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    var lhsToRight = DragIntent(start: CGPoint(x: 80, y: 53))
+    expect(lhsToRight.update(cursor: CGPoint(x: 144, y: 53), time: 0, screens: [screen], original: full) == .right,
+           "grabbing LHS of a wide window and dragging right snaps promptly")
+    var rhsToLeft = DragIntent(start: CGPoint(x: 1432, y: 53))
+    expect(rhsToLeft.update(cursor: CGPoint(x: 1368, y: 53), time: 0, screens: [screen], original: full) == .left,
+           "grabbing RHS of a wide window and dragging left snaps promptly")
 
     let right = window.offsetBy(dx: 756, dy: 0)
     intent = DragIntent(start: CGPoint(x: 825, y: 50))
@@ -705,7 +719,8 @@ func testDragWindowCorners() {
     expect(move(0, 160) == .bottomLeft, "pull a half straight down to quarter it")
     expect(move(0, 400) == .bottomLeft)
     expect(move(0, 410, bypass: true) == nil)
-    expect(move(0, 400) == .bottomLeft)
+    expect(move(0, 400) == nil, "small motion after releasing Option stays bypassed")
+    expect(move(0, 450) == .bottomLeft, "deliberate push after releasing Option re-arms")
     expect(move(0, 300) == nil, "reversing cancels while the window still hangs offscreen")
     expect(move(0, 90) == nil)
     expect(move(-100, 180) == .bottomLeft, "another push works without releasing the mouse")
@@ -821,7 +836,8 @@ func testSteeringAlongEdges() {
                               original: original, visibleFrame: { _ in visible })
             }
 
-            // A single diagonal should not cycle through half, fill, quarter.
+            // A single diagonal should never flash full-screen on the way to an upper corner,
+            // and true diagonals (starting below the top strip) should show a single preview.
             for count in [1, 12, 120] {
                 intent = DragIntent(start: start)
                 var previews: [Placement?] = []
@@ -830,7 +846,11 @@ func testSteeringAlongEdges() {
                     let result = move(start.x + (edge - start.x) * t, start.y * (1 - t))
                     if result != (previews.last ?? nil) { previews.append(result) }
                 }
-                expect(previews == [upper], "one diagonal, one preview from \(original)")
+                expect(!previews.contains(.full), "diagonal never flashes fill from \(original)")
+                expect(previews.last == upper, "diagonal ends on upper corner from \(original)")
+                if original.minY > visible.minY {
+                    expect(previews == [upper], "one diagonal, one preview from \(original)")
+                }
             }
 
             intent = DragIntent(start: start)
@@ -850,6 +870,102 @@ func testSteeringAlongEdges() {
     var free = DragIntent(start: CGPoint(x: 740, y: 495))
     expect(free.update(cursor: CGPoint(x: 340, y: 180), time: 1, screens: [screen],
                        original: small, visibleFrame: { _ in visible }) == nil)
+
+    // Dragging diagonally toward the top-center must still fill instead of
+    // snapping to a corner well inside the top maximize band.
+    let centered = CGRect(x: 400, y: 200, width: 800, height: 500)
+    var toTop = DragIntent(start: CGPoint(x: 800, y: 220))
+    expect(toTop.update(cursor: CGPoint(x: 490, y: 5), time: 0, screens: [screen],
+                        original: centered, visibleFrame: { _ in visible }) == .full,
+           "top-center maximize is not stolen by nearMenu")
+    expect(toTop.update(cursor: CGPoint(x: 501, y: 5), time: 0.1, screens: [screen],
+                        original: centered, visibleFrame: { _ in visible }) == .full)
+    expect(toTop.update(cursor: CGPoint(x: 499, y: 5), time: 0.2, screens: [screen],
+                        original: centered, visibleFrame: { _ in visible }) == .full,
+           "no flicker around x=500 on the top edge")
+
+    let rightHalf = CGRect(x: 756, y: 33, width: 756, height: 869)
+    var fromRight = DragIntent(start: CGPoint(x: 1134, y: 53))
+    expect(fromRight.update(cursor: CGPoint(x: 500, y: 5), time: 0, screens: [screen],
+                            original: rightHalf, visibleFrame: { _ in visible }) == .full,
+           "dragging a right-half window to top-center fills")
+    let leftHalf = CGRect(x: 0, y: 33, width: 756, height: 869)
+    var fromLeft = DragIntent(start: CGPoint(x: 378, y: 53))
+    expect(fromLeft.update(cursor: CGPoint(x: 1012, y: 5), time: 0, screens: [screen],
+                           original: leftHalf, visibleFrame: { _ in visible }) == .full,
+           "dragging a left-half window to top-center fills")
+
+    // Grabbing near a side edge and pulling inward must not flash that side.
+    var pullInLeft = DragIntent(start: CGPoint(x: 10, y: 450))
+    expect(pullInLeft.update(cursor: CGPoint(x: 19, y: 450), time: 0, screens: [screen],
+                             original: leftHalf, visibleFrame: { _ in visible }) == nil,
+           "pulling away from the left edge stays free")
+    var pullInRight = DragIntent(start: CGPoint(x: 1502, y: 450))
+    expect(pullInRight.update(cursor: CGPoint(x: 1493, y: 450), time: 0, screens: [screen],
+                              original: rightHalf, visibleFrame: { _ in visible }) == nil,
+           "pulling away from the right edge stays free")
+    var pushLeft = DragIntent(start: CGPoint(x: 10, y: 450))
+    expect(pushLeft.update(cursor: CGPoint(x: 2, y: 450), time: 0, screens: [screen],
+                           original: leftHalf, visibleFrame: { _ in visible }) == .left,
+           "pushing further into the left edge still snaps")
+
+    // A wide window grabbed off-center must not mismatch frame side vs cursor side.
+    let wide = CGRect(x: 100, y: 200, width: 1100, height: 500)
+    var offCenter = DragIntent(start: CGPoint(x: 1050, y: 220))
+    expect(offCenter.update(cursor: CGPoint(x: 920, y: 120), time: 0, screens: [screen],
+                            original: wide, visibleFrame: { _ in visible }) == nil,
+           "off-center grab stays free inside desktop")
+
+    // Dragging a bottom-left window up with a mild leftward lean should easily
+    // select top-left without forcing the pointer all the way into the corner.
+    let bottomLeft = CGRect(x: 0, y: 467, width: 756, height: 435)
+    var riseUpLeft = DragIntent(start: CGPoint(x: 378, y: 487))
+    expect(riseUpLeft.update(cursor: CGPoint(x: 340, y: 260), time: 0, screens: [screen],
+                             original: bottomLeft, visibleFrame: { _ in visible }) == .topLeft,
+           "rising up-left from bottom-left easily selects top-left")
+    let bottomRight = CGRect(x: 756, y: 467, width: 756, height: 435)
+    var riseUpRight = DragIntent(start: CGPoint(x: 1134, y: 487))
+    expect(riseUpRight.update(cursor: CGPoint(x: 1172, y: 260), time: 0, screens: [screen],
+                              original: bottomRight, visibleFrame: { _ in visible }) == .topRight,
+           "rising up-right from bottom-right easily selects top-right")
+
+    // Dragging a tall window mostly left with mild downward drift should select
+    // the full left half, not prematurely hijack into the bottom-left corner.
+    let tall = CGRect(x: 200, y: 33, width: 900, height: 869)
+    var shallowDownLeft = DragIntent(start: CGPoint(x: 650, y: 53))
+    expect(shallowDownLeft.update(cursor: CGPoint(x: 150, y: 203), time: 0, screens: [screen],
+                                  original: tall, visibleFrame: { _ in visible }) == .left,
+           "dragging left with mild downward drift selects left half")
+    var shallowToEdge = DragIntent(start: CGPoint(x: 650, y: 53))
+    expect(shallowToEdge.update(cursor: CGPoint(x: 10, y: 210), time: 0, screens: [screen],
+                                original: tall, visibleFrame: { _ in visible }) == .left,
+           "reaching the upper-left edge with mild downward drift selects left half")
+    var steepDownLeft = DragIntent(start: CGPoint(x: 650, y: 53))
+    expect(steepDownLeft.update(cursor: CGPoint(x: 420, y: 260), time: 0, screens: [screen],
+                                original: tall, visibleFrame: { _ in visible }) == .bottomLeft,
+           "a genuinely diagonal down-left push still selects bottom-left")
+
+    // Dragging left-and-slightly-down across the screen should not trigger
+    // bottom-left early and get stuck on it while continuing toward the left edge.
+    let nearLeft = CGRect(x: 200, y: 100, width: 756, height: 750)
+    var curveLeft = DragIntent(start: CGPoint(x: 578, y: 120))
+    expect(curveLeft.update(cursor: CGPoint(x: 380, y: 260), time: 0, screens: [screen],
+                            original: nearLeft, visibleFrame: { _ in visible }) == nil,
+           "moderate down-left pass does not prematurely trigger bottom-left")
+    expect(curveLeft.update(cursor: CGPoint(x: 100, y: 310), time: 0.1, screens: [screen],
+                            original: nearLeft, visibleFrame: { _ in visible }) == .left,
+           "continuing left selects full left half")
+
+    // Pulling a right-half (or left-half) window steeply downward with modest
+    // inward hand drift should still easily trigger the lower corner.
+    var rightDownDrift = DragIntent(start: CGPoint(x: 1134, y: 53))
+    expect(rightDownDrift.update(cursor: CGPoint(x: 1089, y: 240), time: 0, screens: [screen],
+                                 original: rightHalf, visibleFrame: { _ in visible }) == .bottomRight,
+           "right-half downward pull tolerates slight leftward trackpad drift")
+    var leftDownDrift = DragIntent(start: CGPoint(x: 378, y: 53))
+    expect(leftDownDrift.update(cursor: CGPoint(x: 423, y: 240), time: 0, screens: [screen],
+                                original: leftHalf, visibleFrame: { _ in visible }) == .bottomLeft,
+           "left-half downward pull tolerates slight rightward drift symmetrically")
 }
 
 func testDragAcrossDisplays() {
@@ -887,6 +1003,29 @@ func testDragAcrossDisplays() {
     expect(intent.update(cursor: CGPoint(x: 1439, y: 300), time: 2.1, screens: [a, b, c], bypass: true) == nil)
     expect(intent.deadline == nil, "Option cancels a pending pause")
     expect(move(1439, 300, 2.5) == nil, "releasing Option starts a fresh pause")
+
+    // Rising diagonally toward an adjacent display must not trigger a shared-edge
+    // corner snap or pause timer while the pointer is still well inside display a.
+    let visA = CGRect(x: 0, y: 33, width: 1440, height: 867)
+    let winOnA = CGRect(x: 640, y: 260, width: 800, height: 500)
+    var acrossTop = DragIntent(start: CGPoint(x: 840, y: 280))
+    for t in [0.0, 0.5, 1.0] {
+        expect(acrossTop.update(cursor: CGPoint(x: 1120, y: 90), time: t, screens: [a, b],
+                                original: winOnA, visibleFrame: { $0 == a ? visA : $0 }) == nil,
+               "diagonal rise toward a shared seam stays free inside display a")
+        expect(acrossTop.deadline == nil, "no premature seam pause well inside display a")
+    }
+    expect(acrossTop.update(cursor: CGPoint(x: 1120, y: 5), time: 1.5, screens: [a, b],
+                            original: winOnA, visibleFrame: { $0 == a ? visA : $0 }) == .full,
+           "top edge near a shared side still fills instead of pausing for a corner")
+    expect(acrossTop.deadline == nil)
+    expect(acrossTop.update(cursor: CGPoint(x: 1439, y: 10), time: 2.0, screens: [a, b],
+                            original: winOnA, visibleFrame: { $0 == a ? visA : $0 }) == nil,
+           "pointer at the shared corner begins the seam pause")
+    expect(acrossTop.deadline != nil)
+    expect(acrossTop.update(cursor: CGPoint(x: 1439, y: 10), time: 2.3, screens: [a, b],
+                            original: winOnA, visibleFrame: { $0 == a ? visA : $0 }) == .topRight,
+           "pausing at the shared corner snaps")
 }
 
 func testWindowMotion() {
@@ -897,6 +1036,39 @@ func testWindowMotion() {
     expect(WindowMotion(original: original, current: original.offsetBy(dx: 0, dy: 300)) == .moved)
     expect(WindowMotion(original: original, current: original.insetBy(dx: 50, dy: 0)) == .resized)
     expect(WindowMotion(original: original, current: original.insetBy(dx: 0, dy: 12)) == .resized)
+
+    let workArea = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    let pinned = CGRect(x: 0, y: 33, width: 756, height: 869)
+    expect(isMenuBarClampedDrag(start: CGPoint(x: 378, y: 53), cursor: CGPoint(x: 378, y: 5),
+                                original: pinned, workArea: workArea, isDraggableChrome: true),
+           "straight-up title bar drag from a menu-bar-pinned window is clamped")
+    expect(!isMenuBarClampedDrag(start: CGPoint(x: 378, y: 53), cursor: CGPoint(x: 378, y: 5),
+                                 original: pinned, workArea: workArea, isDraggableChrome: false),
+           "interactive controls are not treated as clamped drags")
+    expect(!isMenuBarClampedDrag(start: CGPoint(x: 378, y: 35), cursor: CGPoint(x: 378, y: 5),
+                                 original: pinned, workArea: workArea, isDraggableChrome: true),
+           "top resize border is excluded")
+    expect(!isMenuBarClampedDrag(start: CGPoint(x: 378, y: 53), cursor: CGPoint(x: 410, y: 5),
+                                 original: pinned, workArea: workArea, isDraggableChrome: true),
+           "horizontal motion can move the window, so it must prove motion")
+    expect(!isMenuBarClampedDrag(start: CGPoint(x: 378, y: 120), cursor: CGPoint(x: 378, y: 5),
+                                 original: CGRect(x: 0, y: 100, width: 756, height: 500),
+                                 workArea: workArea, isDraggableChrome: true),
+           "unpinned windows are not clamped")
+    expect(!isMenuBarClampedDrag(start: CGPoint(x: 378, y: 53), cursor: CGPoint(x: 378, y: 44),
+                                 original: pinned, workArea: workArea, isDraggableChrome: true),
+           "tiny upward twitch inside title bar does not qualify")
+
+    expect(isDraggableChromeRole(kAXWindowRole, parentRole: nil))
+    expect(isDraggableChromeRole(kAXToolbarRole, parentRole: nil))
+    expect(isDraggableChromeRole(kAXGroupRole, parentRole: nil))
+    expect(isDraggableChromeRole(kAXTabGroupRole, parentRole: nil))
+    expect(isDraggableChromeRole("AXWebArea", parentRole: nil))
+    expect(isDraggableChromeRole(kAXStaticTextRole, parentRole: kAXWindowRole))
+    expect(!isDraggableChromeRole(kAXStaticTextRole, parentRole: kAXRadioButtonRole))
+    expect(!isDraggableChromeRole(kAXButtonRole, parentRole: kAXWindowRole))
+    expect(!isDraggableChromeRole(kAXTextFieldRole, parentRole: kAXToolbarRole))
+    expect(!isDraggableChromeRole(kAXRadioButtonRole, parentRole: kAXGroupRole))
 }
 
 func testTilingPreferences() {
