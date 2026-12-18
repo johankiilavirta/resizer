@@ -3,10 +3,14 @@ import ApplicationServices
 
 /// Snapping by dragging replaces macOS's own, so turning it on switches that off and turning it
 /// off puts it back exactly as it was. macOS's setting is also restored while the app is not running.
+/// The same goes for switching Spaces by holding a window at a screen edge, which would otherwise
+/// carry a window away while it rests on a side to preview a half.
 enum DragSnapSettings {
     private static let enabledKey = "dragSnapEnabled"
     private static let savedKey = "dragSnapSavedMacOSTiling"
+    private static let savedSpaceKey = "dragSnapSavedSpaceEdgeDelay"
     private static let tiling = TilingPreferences()
+    private static let spaceEdge = SpaceEdgePreference()
 
     static var isEnabled: Bool {
         UserDefaults.standard.bool(forKey: enabledKey)
@@ -17,10 +21,14 @@ enum DragSnapSettings {
         let defaults = UserDefaults.standard
         if enabled {
             defaults.set(tiling.capture(), forKey: savedKey)
+            saveSpaceEdge()
             tiling.disable()
+            if spaceEdge.disable() { reloadDock() }
         } else {
             tiling.restore(saved)
+            if spaceEdge.restore(savedSpaceEdge) { reloadDock() }
             defaults.removeObject(forKey: savedKey)
+            defaults.removeObject(forKey: savedSpaceKey)
         }
         defaults.set(enabled, forKey: enabledKey)
         reloadWindowManager()
@@ -31,13 +39,18 @@ enum DragSnapSettings {
         if UserDefaults.standard.object(forKey: savedKey) == nil {
             UserDefaults.standard.set(tiling.capture(), forKey: savedKey)
         }
+        if UserDefaults.standard.object(forKey: savedSpaceKey) == nil {
+            saveSpaceEdge()
+        }
         tiling.disable()
+        if spaceEdge.disable() { reloadDock() }
         reloadWindowManager()
     }
 
     static func appWillQuit() {
         guard isEnabled else { return }
         tiling.restore(saved)
+        if spaceEdge.restore(savedSpaceEdge) { reloadDock() }
         reloadWindowManager()
     }
 
@@ -45,10 +58,29 @@ enum DragSnapSettings {
         UserDefaults.standard.dictionary(forKey: savedKey) as? [String: Bool] ?? [:]
     }
 
+    /// An empty record means the delay was not set, so restoring removes it again.
+    private static func saveSpaceEdge() {
+        let current = spaceEdge.capture().flatMap { $0 == SpaceEdgePreference.disabledDelay ? nil : $0 }
+        UserDefaults.standard.set(current.map { ["delay": $0] } ?? [String: Double](), forKey: savedSpaceKey)
+    }
+
+    private static var savedSpaceEdge: Double? {
+        (UserDefaults.standard.dictionary(forKey: savedSpaceKey) as? [String: Double])?["delay"]
+    }
+
     private static func reloadWindowManager() {
+        killall("WindowManager")
+    }
+
+    /// The Dock reads the Space edge delay only when it starts.
+    private static func reloadDock() {
+        killall("Dock")
+    }
+
+    private static func killall(_ process: String) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        task.arguments = ["WindowManager"]
+        task.arguments = [process]
         try? task.run()
     }
 }
@@ -60,8 +92,8 @@ struct DragIntent {
         static let edge: CGFloat = 20
         static let release: CGFloat = 40
         static let sidePush: CGFloat = 64
-        static let nearEdgeEnter: CGFloat = 24
-        static let nearEdgeHold: CGFloat = 48
+        static let nearEdgeEnter: CGFloat = 48
+        static let nearEdgeHold: CGFloat = 72
         static let overhangSlack: CGFloat = 24
         static let upwardOptIn: CGFloat = 24
         static let menuBarRise: CGFloat = 18
@@ -69,11 +101,31 @@ struct DragIntent {
         static let bypassRearm: CGFloat = 24
         static let seamPauseDrift: CGFloat = 8
         static let seamPauseDuration: TimeInterval = 0.22
+        // Steering between a half and its quarters once a side is engaged.
+        static let steerToCorner: CGFloat = 64
+        static let steerToHalf: CGFloat = 72
+        static let steerCornerSlope: CGFloat = 0.6
+        static let steerHalfSlope: CGFloat = 0.35
+        static let steerCancel: CGFloat = 48
+        static let steerPinned: CGFloat = 12
+        static let physicalCorner: CGFloat = 64
+        // Coming back to where a snap was lost brings it back.
+        static let restoreReturn: CGFloat = 12
+        static let restoreDrift: CGFloat = 64
+        static let restoreRetreat: CGFloat = 240
+        // Filling the screen needs the pointer at the very top, away from the upper corners.
+        static let fillEntry: CGFloat = 8
+        static let topCornerShare: CGFloat = 0.30
+        static let windowAtTop: CGFloat = 8
     }
 
     let start: CGPoint
     private(set) var placement: Placement?
-    private var turn: CornerTurn?
+    private var sideSteer: SideSteer?
+    private var targetFromPointer = false
+    private var draggedFrame: CGRect?
+    private var leftStartSide = false
+    private var lost: LostSnap?
     private var slidingOnSide = false
     private var horizontalTravel = Travel()
     private var verticalTravel = Travel()
@@ -123,7 +175,9 @@ struct DragIntent {
         if screen != display {
             display = screen
             slidingOnSide = false
-            turn = nil
+            sideSteer = nil
+            lost = nil
+            leftStartSide = false
             horizontalTravel = Travel()
             verticalTravel = Travel()
             placement = nil
@@ -132,7 +186,9 @@ struct DragIntent {
         deadline = nil
         guard let screen else { return nil }
         workArea = visibleFrame(screen)
-        guard let next = target(cursor: cursor, original: original, screen: screen, screens: screens) else {
+        let raw = target(cursor: cursor, original: original, screen: screen, screens: screens)
+        let steered = steer(raw, cursor: cursor, screen: screen, screens: screens)
+        guard let next = restoreLost(steered, cursor: cursor, screen: screen, screens: screens) else {
             placement = nil
             pause = nil
             return nil
@@ -163,6 +219,8 @@ struct DragIntent {
         cursor: CGPoint, original: CGRect?, screen: CGRect, screens: [CGRect]
     ) -> Placement? {
         let visible = workArea
+        targetFromPointer = false
+        draggedFrame = nil
         let dx = cursor.x - start.x
         let dy = cursor.y - start.y
         let cursorLeft = cursor.x < screen.midX
@@ -171,21 +229,32 @@ struct DragIntent {
         let pullingAwayFromStartSide = isPullingAwayFromStartSide(
             sideDistance: sideDistance, cursorLeft: cursorLeft, in: screen
         )
+        // A drag that starts at a side edge touches it from the first frame, so that
+        // contact is not a push into the edge. Until the pointer leaves the edge, a
+        // mostly vertical drag is judged by where the window is, not by the pointer.
+        let huggingStartSide = startedAtSide(cursor: cursor, in: screen) &&
+            original != nil && abs(dy) > abs(dx)
 
         // Once the pointer reaches the middle of the physical edge, follow
         // that edge directly. The window may be far below its original frame.
         if sideDistance > Metrics.release {
             slidingOnSide = false
         } else if sideDistance <= Metrics.edge, abs(cursor.y - screen.midY) <= screen.height * 0.20,
-                  towardEdge >= Metrics.sidePush || (turn == nil && !pullingAwayFromStartSide) {
+                  !huggingStartSide,
+                  towardEdge >= Metrics.sidePush || (sideSteer == nil && !pullingAwayFromStartSide) {
             slidingOnSide = true
         }
-        let pointer = zone(cursor, in: screen, suppressSideEntry: pullingAwayFromStartSide)
+        let pointer = zone(cursor, in: screen, suppressSideEntry: pullingAwayFromStartSide,
+                           suppressHalf: huggingStartSide)
         let horizontal = horizontalTravel.update(dx, cross: dy)
         let vertical = verticalTravel.update(dy, cross: dx)
-        guard let original, original.width > 0, original.height > 0 else { return pointer }
+        guard let original, original.width > 0, original.height > 0 else {
+            targetFromPointer = pointer != nil
+            return pointer
+        }
         // Keep the original grab point fixed without waiting for AX on every event.
         let frame = original.offsetBy(dx: dx, dy: dy)
+        draggedFrame = frame
         let left = frame.midX < visible.midX
         let sideGap = left ? frame.minX - visible.minX : visible.maxX - frame.maxX
         let originalSideGap = left ? original.minX - visible.minX : visible.maxX - original.maxX
@@ -212,11 +281,12 @@ struct DragIntent {
             topDistance <= min(visible.height * 0.30, 280) + (upperHolding ? 32 : 0) &&
             sideDistance <= min(screen.width * 0.30, 440) + (upperHolding ? 32 : 0)
         if !slidingOnSide, horizontal, vertical, !upperShared, upperOverhang || risingToUpperCorner {
-            turn = nil
+            // When the pointer itself is in the corner zone, it decides, not the steering.
+            targetFromPointer = pointer == upperCorner
             return upperCorner
         }
         if let pointer, slidingOnSide || (pointer != .left && pointer != .right) {
-            turn = nil
+            targetFromPointer = true
             return pointer
         }
 
@@ -226,17 +296,6 @@ struct DragIntent {
         let endGap = top ? frame.minY - visible.minY : visible.maxY - frame.maxY
         let holding = placement == corner
         let shared = isShared(corner, at: cursor, on: screen, screens: screens)
-        if turn?.corner != corner || shared || sideGap > Metrics.nearEdgeHold || !horizontal {
-            turn = nil
-        }
-        if var active = turn {
-            active.update(cursor: cursor, left: left, top: top)
-            turn = active
-            if active.widened { return half }
-            // Backing out of a corner must not briefly select a half just
-            // because the window still hangs over the side.
-            if !vertical && !active.cameFromHalf && abs(dy) > 24 { return nil }
-        }
 
         // A window already alongside an edge can move straight down or up,
         // tolerating modest natural inward drift on steep downward pulls.
@@ -253,24 +312,43 @@ struct DragIntent {
             dy >= abs(dx) * 2
         let sideReady = pullingDownAlongSide ||
             ((alongside || towardSide >= Metrics.sidePush) && sideGap <= nearEdge)
+        let bottomDistance = visible.maxY - cursor.y
+        let inLowerZone = !top &&
+            dy >= (holding ? 64 : 96) &&
+            bottomDistance <= min(visible.height * 0.30, 280) + (holding ? 32 : 0) &&
+            sideDistance <= min(screen.width * 0.30, 440) + (holding ? 32 : 0)
         if horizontal && vertical && !aimingUp && steepEnough && sideReady,
-           endGap <= nearEdge,
-           abs(dy) >= verticalTravelNeeded - (holding ? 32 : 0),
+           endGap <= nearEdge || inLowerZone,
+           abs(dy) >= (inLowerZone ? (holding ? 64 : 96) : verticalTravelNeeded - (holding ? 32 : 0)),
            !shared {
-            if turn == nil {
-                turn = CornerTurn(corner: corner, cameFromHalf: placement == half, anchor: cursor)
-            }
             return corner
         }
 
         // A window straddling displays is still on the desktop. Only the
         // pointer can request a snap at a shared edge, after the usual pause.
-        if let pointer { return pointer }
+        if let pointer {
+            targetFromPointer = true
+            return pointer
+        }
         let steepRise = dy <= -Metrics.steepRiseMin && -dy >= towardSide * 0.5
         guard horizontal, !steepRise, towardSide >= 32,
               -sideGap >= halfThreshold - (placement == half ? Metrics.overhangSlack : 0),
               !isShared(half, at: cursor, on: screen, screens: screens) else { return nil }
         return half
+    }
+
+    /// Whether the drag began within reach of a side and the pointer has not left that side since.
+    private mutating func startedAtSide(cursor: CGPoint, in screen: CGRect) -> Bool {
+        guard !leftStartSide, screen.contains(start) else { return false }
+        let startLeft = start.x < screen.midX
+        let startSideDistance = startLeft ? start.x - screen.minX : screen.maxX - start.x
+        guard startSideDistance <= Metrics.release else { return false }
+        let fromStartSide = startLeft ? cursor.x - screen.minX : screen.maxX - cursor.x
+        if fromStartSide > Metrics.sidePush {
+            leftStartSide = true
+            return false
+        }
+        return true
     }
 
     private func isPullingAwayFromStartSide(
@@ -283,33 +361,229 @@ struct DragIntent {
         return startSideDistance <= Metrics.release && sideDistance > startSideDistance
     }
 
-    // Measure a change in direction from the most recent vertical movement
-    // so a long downward drag does not mask a later sideways turn.
-    private struct CornerTurn {
-        let corner: Placement
-        let cameFromHalf: Bool
-        var anchor: CGPoint
-        var widened = false
+    // Once a side is engaged by the window's position (its half or one of its quarters
+    // is previewed), the most recent deliberate motion chooses between them: a vertical
+    // or diagonal push picks the quarter in that direction, a flat push outward picks
+    // the half. Angles in between keep the current choice, so the preview never flickers.
+    // Backing off a little past the cancel point and then returning should not require
+    // a whole new push: returning to where the snap was lost restores the same snap.
+    private struct LostSnap {
+        let placement: Placement
+        let left: Bool
+        let at: CGPoint
+        var innermostX: CGFloat
+    }
 
-        mutating func update(cursor: CGPoint, left: Bool, top: Bool) {
-            let outward = left ? anchor.x - cursor.x : cursor.x - anchor.x
-            let vertical = top ? anchor.y - cursor.y : cursor.y - anchor.y
+    private mutating func restoreLost(
+        _ next: Placement?, cursor: CGPoint, screen: CGRect, screens: [CGRect]
+    ) -> Placement? {
+        if let next {
+            lost = nil
+            return next
+        }
+        if lost == nil, let previous = placement, let left = SideSteer.isLeft(previous) {
+            lost = LostSnap(placement: previous, left: left, at: cursor, innermostX: cursor.x)
+            return nil
+        }
+        guard var snap = lost else { return nil }
+        snap.innermostX = snap.left ? max(snap.innermostX, cursor.x) : min(snap.innermostX, cursor.x)
+        let retreat = snap.left ? snap.innermostX - snap.at.x : snap.at.x - snap.innermostX
+        guard abs(cursor.y - snap.at.y) <= Metrics.restoreDrift, retreat <= Metrics.restoreRetreat else {
+            lost = nil
+            return nil
+        }
+        let returned = snap.left ? snap.innermostX - cursor.x : cursor.x - snap.innermostX
+        let backAtLoss = snap.left ? cursor.x <= snap.at.x : cursor.x >= snap.at.x
+        guard returned >= Metrics.restoreReturn, backAtLoss,
+              !isShared(snap.placement, at: cursor, on: screen, screens: screens) else {
+            lost = snap
+            return nil
+        }
+        lost = nil
+        var restored = SideSteer(left: snap.left, choice: snap.placement, anchor: cursor, outermostX: cursor.x)
+        restored.releaseX = snap.at.x
+        sideSteer = restored
+        return snap.placement
+    }
 
-            if widened {
-                // A new vertical push can choose the quarter again.
-                if vertical >= 64 {
-                    widened = false
-                    anchor = cursor
-                } else if vertical < 0 {
-                    anchor.y = cursor.y
-                }
-            } else if outward >= 72 && abs(vertical) <= outward * 0.4 {
-                widened = true
-                anchor = cursor
-            } else if abs(vertical) > max(28, outward * 0.4) || outward < 0 {
-                // Follow a continued diagonal, so it never counts as a turn.
-                anchor = cursor
+    private mutating func steer(
+        _ raw: Placement?, cursor: CGPoint, screen: CGRect, screens: [CGRect]
+    ) -> Placement? {
+        // With the pointer against the physical edge, its position decides:
+        // the ends of a side are the quarters. In the middle of a side the half
+        // still steers, so sliding up or down along the edge picks that quarter
+        // and sliding back returns to the half.
+        let rawLeft = raw.flatMap(SideSteer.isLeft)
+        if targetFromPointer {
+            guard let raw, let rawLeft, raw == (rawLeft ? Placement.left : .right) else {
+                sideSteer = nil
+                return raw
             }
+            // Arriving at the side shows the half. Only travel along the side counts.
+            guard let active = sideSteer, active.left == rawLeft, active.alongSide, active.choice != nil else {
+                var fresh = SideSteer(left: rawLeft, choice: raw, anchor: cursor, outermostX: cursor.x)
+                fresh.alongSide = true
+                sideSteer = fresh
+                return raw
+            }
+        }
+        guard var active = sideSteer, raw != .full, rawLeft == nil || rawLeft == active.left else {
+            sideSteer = nil
+            if let raw, let rawLeft {
+                sideSteer = SideSteer(left: rawLeft, choice: raw, anchor: cursor, outermostX: cursor.x)
+            }
+            return raw
+        }
+        if active.left ? cursor.x <= active.outermostX : cursor.x >= active.outermostX {
+            active.outermostX = cursor.x
+            active.outermostY = cursor.y
+        }
+        // Pulling back from the side cancels. Drifting inward while moving along it does not.
+        let inward = active.left ? cursor.x - active.outermostX : active.outermostX - cursor.x
+        let pulledBack = inward >= Metrics.steerCancel && inward * 2 >= abs(cursor.y - active.outermostY)
+        // A restored snap leaves again just past where it was lost, until the base logic takes over.
+        if raw != nil { active.releaseX = nil }
+        let pastLoss = active.releaseX.map {
+            (active.left ? cursor.x - $0 : $0 - cursor.x) >= Metrics.restoreReturn
+        } ?? false
+        let frame = draggedFrame
+        let area = workArea
+        let result = pulledBack || pastLoss ? .release : active.advance(
+            cursor: cursor, raw: raw, fromPointer: targetFromPointer,
+            displaced: abs(cursor.y - start.y) > 24, screen: screen,
+            windowAtTop: { frame.map { $0.minY <= area.minY + Metrics.windowAtTop } ?? false }
+        ) { !isShared($0, at: cursor, on: screen, screens: screens) }
+        switch result {
+        case .keep:
+            sideSteer = active
+            return active.choice
+        case .release:
+            sideSteer = nil
+            // Back on the half along the side: the next slide counts from here.
+            if targetFromPointer, let raw, let rawLeft, raw == (rawLeft ? Placement.left : .right) {
+                var fresh = SideSteer(left: rawLeft, choice: raw, anchor: cursor, outermostX: cursor.x)
+                fresh.alongSide = true
+                sideSteer = fresh
+            }
+            return raw
+        }
+    }
+
+    private struct SideSteer {
+        enum Result { case keep, release }
+
+        let left: Bool
+        /// nil while withdrawing from a quarter that was not reached through the half.
+        var choice: Placement?
+        var anchor: CGPoint
+        var outermostX: CGFloat
+        var outermostY: CGFloat
+        var cameFromHalf = false
+        /// Set while a restored snap is held only by its return to the loss point.
+        var releaseX: CGFloat?
+        /// Started with the pointer against the side, so sliding along it steers.
+        var alongSide = false
+
+        init(left: Bool, choice: Placement, anchor: CGPoint, outermostX: CGFloat) {
+            self.left = left
+            self.choice = choice
+            self.anchor = anchor
+            self.outermostX = outermostX
+            outermostY = anchor.y
+            cameFromHalf = choice == (left ? .left : .right)
+        }
+
+        static func isLeft(_ placement: Placement) -> Bool? {
+            switch placement {
+            case .left, .topLeft, .bottomLeft: return true
+            case .right, .topRight, .bottomRight: return false
+            default: return nil
+            }
+        }
+
+        var half: Placement { left ? .left : .right }
+
+        func corner(top: Bool) -> Placement {
+            top ? (left ? .topLeft : .topRight) : (left ? .bottomLeft : .bottomRight)
+        }
+
+        private mutating func choose(_ next: Placement?, at cursor: CGPoint) {
+            choice = next
+            anchor = cursor
+            if next == half { cameFromHalf = true }
+        }
+
+        mutating func advance(
+            cursor: CGPoint, raw: Placement?, fromPointer: Bool, displaced: Bool, screen: CGRect,
+            windowAtTop: () -> Bool, allowed: (Placement) -> Bool
+        ) -> Result {
+            let sideDistance = left ? cursor.x - screen.minX : screen.maxX - cursor.x
+            let topDistance = cursor.y - screen.minY
+            let bottomDistance = screen.maxY - cursor.y
+
+            // The physical corner always means the quarter. On the side itself the
+            // pointer zones already decide that, and a high title bar there is a half.
+            if !fromPointer, sideDistance <= Metrics.physicalCorner && min(topDistance, bottomDistance) <= Metrics.physicalCorner {
+                let target = corner(top: topDistance < bottomDistance)
+                if allowed(target) {
+                    if choice != target { choose(target, at: cursor) }
+                    return .keep
+                }
+            }
+
+            let out = left ? anchor.x - cursor.x : cursor.x - anchor.x
+            let outward = max(out, 0)
+            let dy = cursor.y - anchor.y
+            let rise = abs(dy)
+            let diagonal = rise >= outward * Metrics.steerCornerSlope
+            let flat = rise <= outward * Metrics.steerHalfSlope
+
+            guard let current = choice else {
+                // Withdrawing: wait for a new push, or for the window to return to the grab line.
+                if let raw, raw != half { choose(raw, at: cursor); return .keep }
+                if !displaced { return .release }
+                if outward >= Metrics.steerToHalf && flat { choose(half, at: cursor) }
+                return .keep
+            }
+
+            if current == half {
+                // Pulling straight back from the edge ends the half once the base logic lets it go.
+                if raw == nil && -out > rise && releaseX == nil { return .release }
+                // The menu bar stops a window that is already at the top, so a short
+                // deliberate push up past it is enough. A window can always slide down
+                // off the screen, so the bottom keeps the full distance.
+                let pushedPastEnd = dy < 0 && rise >= Metrics.upwardOptIn && windowAtTop()
+                if (rise >= Metrics.steerToCorner || pushedPastEnd) && diagonal, allowed(corner(top: dy < 0)) {
+                    choose(corner(top: dy < 0), at: cursor)
+                } else if outward >= 24 && flat {
+                    // Straight outward travel is spent, so only later vertical motion counts.
+                    anchor = cursor
+                }
+                return .keep
+            }
+
+            let top = current == corner(top: true)
+            let toward = top ? -dy : dy
+            let endDistance = top ? topDistance : bottomDistance
+            // A pointer pressed against the top or bottom cannot move vertically, and a
+            // shallow line that still aims at the corner is not a turn away from it.
+            let pinned = endDistance <= Metrics.steerPinned
+            let anchorSide = left ? anchor.x - screen.minX : screen.maxX - anchor.x
+            let anchorEnd = top ? anchor.y - screen.minY : screen.maxY - anchor.y
+            let cornerSlope = max(anchorEnd, 0) / max(anchorSide, 1)
+            let awayFromCorner = toward <= outward * cornerSlope * 0.5
+            if !pinned && outward >= Metrics.steerToHalf && flat && awayFromCorner {
+                choose(half, at: cursor)
+            } else if -toward >= Metrics.steerCancel && diagonal {
+                // Backing out of the quarter returns to the half only if that is where it came from.
+                if cameFromHalf { return .release }
+                choose(nil, at: cursor)
+            } else {
+                if out < 0 { anchor.x = cursor.x }
+                // Follow a continued diagonal so it never counts as a turn.
+                if toward >= 24 && diagonal { anchor = cursor }
+            }
+            return .keep
         }
     }
 
@@ -355,7 +629,9 @@ struct DragIntent {
         min(screen.width * 0.18, 224)
     }
 
-    private func zone(_ p: CGPoint, in screen: CGRect, suppressSideEntry: Bool) -> Placement? {
+    private func zone(
+        _ p: CGPoint, in screen: CGRect, suppressSideEntry: Bool, suppressHalf: Bool = false
+    ) -> Placement? {
         let left = p.x < screen.midX
         let top = p.y < screen.midY
         let x = left ? p.x - screen.minX : screen.maxX - p.x
@@ -369,21 +645,23 @@ struct DragIntent {
         let release = Metrics.release
         let holding = placement == corner
         let side = x <= (holding || placement == half ? release : (suppressSideEntry ? -1 : edge))
-        let end = y <= (holding || (top && placement == .full) ? release : edge)
+        let end = y <= (holding ? release : edge)
+        let fill = top && y <= (placement == .full ? release : Metrics.fillEntry)
         let alongSide = min(screen.height * 0.16, 160) + (holding ? 16 : placement == half ? -16 : 0)
-        let alongEnd = cornerSpan(screen) + (holding ? 16 : placement == .full ? -16 : 0)
+        let span = top ? screen.width * Metrics.topCornerShare : cornerSpan(screen)
+        let alongEnd = span + (holding ? 16 : placement == .full ? -16 : 0)
         let radius: CGFloat = holding ? 84 : 64
 
         // A title bar often starts high on screen. Moving straight across should
         // give a half. Aim up/down a little or touch the end to choose a quarter.
         let towardEnd = top ? start.y - p.y : p.y - start.y
-        if (side && y <= alongSide) || (end && x <= alongEnd) || (x <= radius && y <= radius) {
+        if (side && y <= alongSide) || ((end || fill) && x <= alongEnd) || (x <= radius && y <= radius) {
             if slidingOnSide || y <= (holding ? release : edge) || towardEnd >= (holding ? 10 : Metrics.upwardOptIn) {
                 return corner
             }
         }
-        if side { return half }
-        if top && end { return .full }
+        if side && !suppressHalf { return half }
+        if fill { return .full }
         return nil
     }
 
@@ -706,21 +984,9 @@ private final class DragSnapOverlay {
         hideWork?.cancel()
         hideWork = nil
         guard shownFrame != frame else { return }
-        // Keep the destination exact from the first frame. Soften only the
-        // fill, leaving a clear outline even during a quick change of mind.
+        // No fades: the preview appears exactly where and when it is decided.
         panel.setFrame(frame.insetBy(dx: 4, dy: 4), display: true)
         applyStyle()
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = panel.contentView?.layer {
-            var fromColor: CGColor?
-            panel.effectiveAppearance.performAsCurrentDrawingAppearance {
-                fromColor = NSColor.controlAccentColor.withAlphaComponent(0.035).cgColor
-            }
-            let tint = CABasicAnimation(keyPath: "backgroundColor")
-            tint.fromValue = fromColor
-            tint.toValue = layer.backgroundColor
-            tint.duration = 0.09
-            layer.add(tint, forKey: "snapTint")
-        }
         if shownFrame == nil { panel.orderFrontRegardless() }
         shownFrame = frame
         hapticWork?.cancel()
@@ -774,6 +1040,7 @@ private final class DragSnapOverlay {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.animationBehavior = .none
         panel.ignoresMouseEvents = true
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]

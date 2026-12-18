@@ -542,7 +542,8 @@ func testDragSnapPlacement() {
     expect(zone(0, 10) == .topLeft)
     expect(zone(30, 30) == .topLeft, "diagonal into the corner without touching an edge")
     expect(zone(200, 0) == .topLeft)
-    expect(zone(275, 0) == .full, "pulling straight up left of center fills the screen")
+    expect(zone(275, 0) == .topLeft, "the upper corners cover the outer 30% of the top edge")
+    expect(zone(480, 0) == .full, "pulling straight up near the middle fills the screen")
     expect(zone(1000, 5) == .full)
     expect(zone(1250, 5) == .topRight)
     expect(zone(0, 100) == .topLeft)
@@ -555,7 +556,8 @@ func testDragSnapPlacement() {
     expect(zone(30, 870) == .bottomLeft)
     expect(zone(1400, 880) == .bottomRight)
     expect(zone(720, 0) == .full)
-    expect(zone(500, 18) == .full)
+    expect(zone(500, 6) == .full)
+    expect(zone(500, 18) == nil, "filling needs the pointer at the very top")
     expect(zone(500, 24) == nil)
     expect(zone(500, 120) == nil)
     expect(zone(175, 899) == .bottomLeft)
@@ -579,7 +581,12 @@ func testDragIntent() {
     expect(move(31, 450, at: 1) == .left, "a stationary hand keeps its preview")
     expect(move(60, 450, at: 1.01) == nil, "pulling away immediately cancels")
     expect(move(0, 450) == .left)
-    expect(move(0, 140) == .left, "jitter around the side boundary")
+    expect(move(0, 410) == .left, "a short slide along the side keeps the half")
+    expect(move(0, 460) == .left, "jitter along the side keeps the half")
+    expect(move(0, 530) == .bottomLeft, "sliding down along the side picks the lower quarter")
+    expect(move(0, 470) == .left, "sliding back up returns to the half")
+    expect(move(0, 400) == .topLeft, "sliding on up picks the upper quarter")
+    expect(move(0, 140) == .topLeft)
     expect(move(0, 110) == .topLeft)
     expect(move(0, 150) == .topLeft, "jitter on the return trip")
     expect(move(0, 180) == .left)
@@ -587,10 +594,10 @@ func testDragIntent() {
     expect(move(75, 825) == .bottomLeft, "a corner holds diagonally")
     expect(move(100, 800) == nil)
     expect(move(500, 2) == .full)
-    expect(move(220, 2) == .full)
-    expect(move(185, 2) == .topLeft)
-    expect(move(230, 2) == .topLeft)
-    expect(move(275, 2) == .full)
+    expect(move(420, 2) == .full)
+    expect(move(400, 2) == .topLeft)
+    expect(move(440, 2) == .topLeft)
+    expect(move(460, 2) == .full)
     expect(move(720, 35) == .full)
     expect(move(720, 60) == nil)
 
@@ -646,7 +653,7 @@ func testWindowOverhang() {
     expect(move(106) == nil, "microscopic drift after Option stays bypassed")
     expect(move(140) == nil, "pulling back onto the desktop after Option does not re-snap")
     expect(move(100, 0) == .topLeft, "explicit corners win")
-    expect(move(350, 0) == .full, "the top center still fills the desktop")
+    expect(move(600, 0) == .full, "the top center still fills the desktop")
 
     intent = DragIntent(start: CGPoint(x: 687, y: 50))
     expect(move(100) == .left, "quick release without intermediate events")
@@ -854,7 +861,9 @@ func testSteeringAlongEdges() {
             }
 
             intent = DragIntent(start: start)
-            expect(move(start.x, 0) == .full, "a vertical pull at the top center fills")
+            let centered = abs(start.x - screen.midX) < screen.width * 0.2
+            expect(move(start.x, 0) == (centered ? .full : upper),
+                   "a vertical pull fills at the top center and picks the upper corner off to the side")
             intent = DragIntent(start: start)
             _ = move(edge + (right ? -100 : 100), 350)
             expect(move(edge, 490) == half, "the side midpoint wins over window overhang")
@@ -966,6 +975,224 @@ func testSteeringAlongEdges() {
     expect(leftDownDrift.update(cursor: CGPoint(x: 423, y: 240), time: 0, screens: [screen],
                                 original: leftHalf, visibleFrame: { _ in visible }) == .bottomLeft,
            "left-half downward pull tolerates slight rightward drift symmetrically")
+
+    // Once locked into an upper corner, a flat drag outward widens to the side
+    // half; the physical 64x64 corner stays on the upper corner.
+    for right in [false, true] {
+        let upper: Placement = right ? .topRight : .topLeft
+        let lower: Placement = right ? .bottomRight : .bottomLeft
+        let half: Placement = right ? .right : .left
+        let orig = right ? bottomRight : bottomLeft
+        let start = CGPoint(x: orig.midX, y: orig.minY + 20)
+        var turnTop = DragIntent(start: start)
+        func step(_ x: CGFloat, _ y: CGFloat, _ t: Double) -> Placement? {
+            let px = right ? screen.maxX - x : x
+            return turnTop.update(cursor: CGPoint(x: px, y: y), time: t, screens: [screen],
+                                  original: orig, visibleFrame: { _ in visible })
+        }
+        expect(step(320, 160, 0.0) == upper, "lock into upper corner")
+        expect(step(300, 150, 0.05) == upper, "small drift keeps the upper corner")
+        expect(step(220, 152, 0.1) == half, "a flat drag outward widens to the side half")
+        expect(step(220, 152, 0.35) == half, "holding still keeps the widened half")
+        expect(step(160, 162, 0.45) == half, "continuing outward stays on the half")
+        expect(step(5, 110, 0.55) == upper, "the pointer in the upper end of the side edge picks the quarter")
+        expect(step(5, 40, 0.65) == upper, "entering the physical corner re-selects the upper corner")
+
+        // Steering up or down out of an active half promotes to the upper/lower quarter.
+        let quarterWin = CGRect(x: right ? 757 : 30, y: 415, width: 725, height: 535)
+        let qStart = CGPoint(x: quarterWin.midX, y: quarterWin.minY + 25)
+        var videoPath = DragIntent(start: qStart)
+        func vStep(_ x: CGFloat, _ y: CGFloat, _ t: Double) -> Placement? {
+            let px = right ? screen.maxX - x : x
+            return videoPath.update(cursor: CGPoint(x: px, y: y), time: t, screens: [screen],
+                                    original: quarterWin, visibleFrame: { _ in visible })
+        }
+        expect(vStep(375, 600, 0.1) == lower, "1/4 window 30pt from edge dragged down snaps to lower quarter")
+
+        // Starting from an active half, moving up promotes to upper quarter and holds all the way up.
+        var steerUp = DragIntent(start: qStart)
+        func uStep(_ x: CGFloat, _ y: CGFloat, _ t: Double) -> Placement? {
+            let px = right ? screen.maxX - x : x
+            return steerUp.update(cursor: CGPoint(x: px, y: y), time: t, screens: [screen],
+                                  original: quarterWin, visibleFrame: { _ in visible })
+        }
+        expect(uStep(270, 440, 0.1) == half, "pushing left locks full half")
+        expect(uStep(290, 360, 0.3) == upper, "steering up from active half promotes to upper quarter")
+        expect(uStep(300, 120, 0.6) == upper, "continuing up holds upper quarter")
+        expect(uStep(40, 50, 0.9) == upper, "reaching physical top corner keeps upper quarter")
+
+        // Steering down from an active half promotes to lower quarter; reversing returns to half.
+        var steerDown = DragIntent(start: CGPoint(x: right ? screen.maxX - 378 : 378, y: 200))
+        let topQuarter = CGRect(x: right ? 756 : 0, y: 33, width: 756, height: 435)
+        func dStep(_ x: CGFloat, _ y: CGFloat, _ t: Double) -> Placement? {
+            let px = right ? screen.maxX - x : x
+            return steerDown.update(cursor: CGPoint(x: px, y: y), time: t, screens: [screen],
+                                    original: topQuarter, visibleFrame: { _ in visible })
+        }
+        expect(dStep(290, 200, 0.1) == half, "pushing 1/4 window left locks full half")
+        expect(dStep(290, 290, 0.3) == lower, "steering down from active half promotes to lower quarter")
+        expect(dStep(290, 220, 0.5) == half, "reversing back up returns to half")
+
+        // Turning horizontally outward from a steered lower quarter widens promptly
+        // back to full half (after ~72pt, not all the way off-screen).
+        let midWin = CGRect(x: right ? 772 : 0, y: 240, width: 740, height: 500)
+        var steerThenWiden = DragIntent(start: CGPoint(x: right ? screen.maxX - 520 : 520, y: 270))
+        func wStep(_ x: CGFloat, _ y: CGFloat, _ t: Double) -> Placement? {
+            let px = right ? screen.maxX - x : x
+            return steerThenWiden.update(cursor: CGPoint(x: px, y: y), time: t, screens: [screen],
+                                         original: midWin, visibleFrame: { _ in visible })
+        }
+        expect(wStep(450, 285, 0.1) == half, "initial push selects half")
+        expect(wStep(420, 460, 0.3) == lower, "steering down promotes to lower quarter")
+        expect(wStep(340, 460, 0.5) == half, "turning 80pt horizontally outward widens right back to half")
+        expect(wStep(260, 460, 0.7) == half, "continuing horizontally stays on half")
+        expect(wStep(260, 540, 0.9) == lower, "a new downward push selects lower quarter again")
+    }
+}
+
+// One steering rule once a side is engaged by window overhang: the latest deliberate
+// motion picks the target. Diagonal or vertical picks a quarter, flat outward the half,
+// angles in between keep the current choice.
+func testSteeringByDirection() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let visible = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    for right in [false, true] {
+        let half: Placement = right ? .right : .left
+        let upper: Placement = right ? .topRight : .topLeft
+        let lower: Placement = right ? .bottomRight : .bottomLeft
+        let window = CGRect(x: 212, y: 300, width: 600, height: 420)
+        let original = right ? window.offsetBy(dx: screen.maxX - window.maxX - window.minX, dy: 0) : window
+        let grab = CGPoint(x: original.midX, y: original.minY + 15)
+        func path(_ points: [(CGFloat, CGFloat)]) -> [Placement?] {
+            var intent = DragIntent(start: grab)
+            var previews: [Placement?] = []
+            var from = CGPoint(x: right ? screen.maxX - grab.x : grab.x, y: grab.y)
+            var time = 0.0
+            for (x, y) in points {
+                for k in 1...30 {
+                    let f = CGFloat(k) / 30
+                    let p = CGPoint(x: from.x + (x - from.x) * f, y: from.y + (y - from.y) * f)
+                    time += 0.008
+                    let result = intent.update(cursor: CGPoint(x: right ? screen.maxX - p.x : p.x, y: p.y),
+                                               time: time, screens: [screen], original: original,
+                                               visibleFrame: { _ in visible })
+                    if previews.isEmpty || previews.last! != result { previews.append(result) }
+                }
+                from = CGPoint(x: x, y: y)
+            }
+            return previews
+        }
+        // Points are written for the left side and mirrored for the right.
+        expect(path([(362, 315), (162, 515)]) == [nil, half, lower],
+               "a 45° diagonal from the half reaches the lower quarter before the edge")
+        expect(path([(112, 600)]) == [nil, half, lower], "one steady diagonal toward the lower corner")
+        expect(path([(362, 315), (62, 420)]) == [nil, half], "a shallow drift outward stays on the half")
+        expect(path([(212, 315), (212, 520)]) == [nil, half, lower], "straight down from the half")
+        expect(path([(212, 315), (212, 120)]) == [nil, half, upper], "straight up from the half")
+        expect(path([(212, 315), (212, 520), (72, 525)]) == [nil, half, lower, half],
+               "a flat push outward widens the quarter back to the half")
+        expect(path([(212, 315), (212, 335), (207, 300), (212, 330), (202, 310)]) == [nil, half],
+               "vertical jitter never flashes a quarter")
+        expect(path([(212, 80), (62, 85)]) == [nil, upper, half],
+               "after rising into the upper quarter, a flat drag outward picks the half")
+        expect(path([(212, 80), (12, 5)]) == [nil, upper], "pushing into the physical corner keeps the quarter")
+
+        // A window already at the top cannot rise further, so a short push up from its half is enough.
+        let tall = right ? CGRect(x: 756, y: 33, width: 756, height: 869) : CGRect(x: 0, y: 33, width: 756, height: 869)
+        let tallGrab = CGPoint(x: right ? screen.maxX - 378 : 378, y: 45)
+        func tallPath(_ points: [(CGFloat, CGFloat)]) -> [Placement?] {
+            var intent = DragIntent(start: tallGrab)
+            var previews: [Placement?] = []
+            var from = CGPoint(x: 378, y: 45)
+            for (x, y) in points {
+                for k in 1...30 {
+                    let f = CGFloat(k) / 30
+                    let p = CGPoint(x: from.x + (x - from.x) * f, y: from.y + (y - from.y) * f)
+                    let result = intent.update(cursor: CGPoint(x: right ? screen.maxX - p.x : p.x, y: p.y),
+                                               time: 0, screens: [screen], original: tall,
+                                               visibleFrame: { _ in visible })
+                    if previews.isEmpty || previews.last! != result { previews.append(result) }
+                }
+                from = CGPoint(x: x, y: y)
+            }
+            return previews
+        }
+        expect(tallPath([(250, 47), (240, 20)]) == [nil, half, upper], "half at the top, nudged up, picks the upper quarter")
+        expect(tallPath([(250, 47), (120, 47)]) == [nil, half], "sliding along the top stays on the half")
+        expect(tallPath([(290, 33), (247, 5), (72, 5)]).suffix(2) == [half, upper],
+               "dragging along the menu bar inside the corner zone picks the upper quarter right away")
+        expect(tallPath([(250, 300), (250, 60), (250, 30)]).last == upper,
+               "returning to the top from below and nudging up picks the upper quarter")
+        expect(!tallPath([(250, 47), (240, 300), (240, 60), (240, 2)]).contains(.full),
+               "rising from the half into the upper corner never flashes full")
+        expect(tallPath([(378, 2)]) == [nil, upper], "a half window pulled straight up picks its upper quarter")
+        expect(tallPath([(200, 70)]) == [nil, half], "a slight downward drift while pushing out stays on the half")
+        expect(path([(212, 315), (462, 320)]) == [nil, half, nil], "pulling back inward cancels")
+        expect(path([(212, 315), (302, 318), (262, 316)]) == [nil, half, nil, half],
+               "returning to where the snap was lost brings it back")
+        expect(path([(212, 315), (302, 318), (282, 316)]) == [nil, half, nil],
+               "a partial return short of the loss point stays free")
+        expect(path([(212, 315), (290, 316), (282, 316), (290, 316), (282, 316)]) == [nil, half, nil],
+               "jitter past the cancel point never flickers the snap back")
+        expect(path([(212, 315), (512, 318), (452, 316)]) == [nil, half, nil],
+               "a long retreat is a new gesture")
+    }
+}
+
+// Grabbing a window right at a side edge touches that edge from the first frame.
+// That contact is not a push into the edge, so dragging down or up is judged by the
+// window, and the lower and upper quarters lock instead of the half.
+func testDragStartingAtSideEdge() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let visible = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    for right in [false, true] {
+        let half: Placement = right ? .right : .left
+        let upper: Placement = right ? .topRight : .topLeft
+        let lower: Placement = right ? .bottomRight : .bottomLeft
+        func mirror(_ p: CGPoint) -> CGPoint { right ? CGPoint(x: screen.maxX - p.x, y: p.y) : p }
+        func path(_ window: CGRect, grab: CGPoint, _ points: [(CGFloat, CGFloat)]) -> [Placement?] {
+            let original = right ? CGRect(x: screen.maxX - window.maxX, y: window.minY,
+                                          width: window.width, height: window.height) : window
+            var intent = DragIntent(start: mirror(grab))
+            var previews: [Placement?] = []
+            var from = grab
+            for (x, y) in points {
+                for k in 1...40 {
+                    let f = CGFloat(k) / 40
+                    let p = CGPoint(x: from.x + (x - from.x) * f, y: from.y + (y - from.y) * f)
+                    let result = intent.update(cursor: mirror(p), time: 0, screens: [screen],
+                                               original: original, visibleFrame: { _ in visible })
+                    if previews.isEmpty || previews.last! != result { previews.append(result) }
+                }
+                from = CGPoint(x: x, y: y)
+            }
+            return previews
+        }
+        let low = CGRect(x: -25, y: 530, width: 620, height: 500)
+        let grab = CGPoint(x: 10, y: 545)
+        expect(path(low, grab: grab, [(8, 700), (5, 850)]) == [nil, lower],
+               "dragging down from an edge grab locks the lower quarter without a half first")
+        expect(path(low, grab: grab, [(2, 640), (0, 760)]) == [nil, lower],
+               "drifting into the edge while dragging down still locks the lower quarter")
+        expect(path(low, grab: grab, [(5, 300), (3, 120)]) == [nil, upper],
+               "dragging up along the edge reaches the upper quarter")
+        expect(path(low, grab: grab, [(1, 548)]) == [nil, half], "a sideways push into the edge still picks the half")
+        expect(path(low, grab: grab, [(200, 545), (2, 500)]) == [nil, half],
+               "leaving the edge and coming back follows the edge again")
+        let mid = CGRect(x: -25, y: 200, width: 620, height: 600)
+        expect(path(mid, grab: CGPoint(x: 10, y: 215), [(6, 500), (4, 700)]) == [nil, lower],
+               "a mid-height window dragged down from an edge grab locks the lower quarter")
+
+        // The pointer stops on the last pixel of either side (x 0 or 1511).
+        let free = CGRect(x: 500, y: 200, width: 600, height: 400)
+        let edge: CGFloat = right ? 1 : 0
+        expect(path(free, grab: CGPoint(x: 712, y: 215), [(edge, 400), (edge, 520)]) == [nil, half, lower],
+               "sliding down along the side from its half picks the lower quarter well before the bottom")
+        expect(path(free, grab: CGPoint(x: 712, y: 215), [(edge, 400), (edge, 520), (edge, 460)]) ==
+               [nil, half, lower, half], "sliding back up returns to the half")
+        expect(path(free, grab: CGPoint(x: 712, y: 215), [(edge, 400), (30, 520), (45, 640)]) == [nil, half, lower],
+               "drifting inward while sliding down keeps the lower quarter")
+    }
 }
 
 func testDragAcrossDisplays() {
@@ -996,7 +1223,7 @@ func testDragAcrossDisplays() {
     expect(move(720, 0, 1.2) == .full)
     expect(move(720, -1, 1.21) == nil)
     expect(move(-400, -400, 1.3) == .left, "negative display origin")
-    expect(move(0, -900, 1.4) == .full)
+    expect(move(320, -900, 1.4) == .full)
     expect(move(2000, -500, 1.5) == nil, "no target inside a gap")
     expect(intent.display == nil)
     expect(move(1439, 300, 2) == nil)
@@ -1015,7 +1242,7 @@ func testDragAcrossDisplays() {
                "diagonal rise toward a shared seam stays free inside display a")
         expect(acrossTop.deadline == nil, "no premature seam pause well inside display a")
     }
-    expect(acrossTop.update(cursor: CGPoint(x: 1120, y: 5), time: 1.5, screens: [a, b],
+    expect(acrossTop.update(cursor: CGPoint(x: 900, y: 5), time: 1.5, screens: [a, b],
                             original: winOnA, visibleFrame: { $0 == a ? visA : $0 }) == .full,
            "top edge near a shared side still fills instead of pausing for a corner")
     expect(acrossTop.deadline == nil)
@@ -1091,6 +1318,59 @@ func testTilingPreferences() {
     expect(tiling.capture().isEmpty, "cleaned up")
 }
 
+func testVerticalSteps() {
+    for right in [false, true] {
+        let half: Placement = right ? .right : .left
+        let upper: Placement = right ? .topRight : .topLeft
+        let lower: Placement = right ? .bottomRight : .bottomLeft
+        expect(verticalStep(from: half, up: true) == .place(upper), "half up is the upper quarter")
+        expect(verticalStep(from: upper, up: true) == .stay, "upper quarter up stays")
+        expect(verticalStep(from: upper, up: false) == .place(half), "upper quarter down is the half")
+        expect(verticalStep(from: half, up: false) == .place(lower), "half down is the lower quarter")
+        expect(verticalStep(from: lower, up: false) == .hide, "lower quarter down hides")
+        expect(verticalStep(from: lower, up: true) == .place(half), "lower quarter up is the half")
+    }
+    for other: Placement? in [nil, .full, .top, .bottom] {
+        expect(verticalStep(from: other, up: false) == .hide, "off a side, down hides")
+        expect(verticalStep(from: other, up: true) == .unhide, "off a side, up undoes the hide")
+    }
+
+    expect(horizontalStep(from: .topLeft, right: true) == .place(.topRight), "top-left right is top-right")
+    expect(horizontalStep(from: .topRight, right: false) == .place(.topLeft), "top-right left is top-left")
+    expect(horizontalStep(from: .bottomLeft, right: true) == .place(.bottomRight), "bottom-left right is bottom-right")
+    expect(horizontalStep(from: .bottomRight, right: false) == .place(.bottomLeft), "bottom-right left is bottom-left")
+    for (quarter, right) in [(Placement.topLeft, false), (.topRight, true), (.bottomLeft, false), (.bottomRight, true)] {
+        expect(horizontalStep(from: quarter, right: right) == .stay, "a quarter already on that side stays")
+    }
+    for other: Placement? in [nil, .full, .left, .right] {
+        expect(horizontalStep(from: other, right: false) == .place(.left), "otherwise left is the left half")
+        expect(horizontalStep(from: other, right: true) == .place(.right), "otherwise right is the right half")
+    }
+
+    let visible = CGRect(x: 0, y: 33, width: 1512, height: 869)
+    for placement: Placement in [.left, .right, .topLeft, .topRight, .bottomLeft, .bottomRight] {
+        expect(sidePlacement(of: placementFrame(visible: visible, placement: placement), visible: visible) == placement,
+               "recognizes \(placement)")
+    }
+    expect(sidePlacement(of: visible, visible: visible) == nil, "a full window is on no side")
+    expect(sidePlacement(of: CGRect(x: 300, y: 200, width: 700, height: 500), visible: visible) == nil)
+}
+
+func testSpaceEdgePreference() {
+    let edge = SpaceEdgePreference(domain: "com.windowresizer.tests.spaceedge" as CFString)
+    edge.restore(nil)
+    expect(edge.capture() == nil, "starts unset")
+    expect(edge.disable(), "disabling changes an unset delay")
+    expect(edge.capture() == SpaceEdgePreference.disabledDelay)
+    expect(!edge.disable(), "disabling twice changes nothing, so the Dock is not restarted")
+    expect(edge.restore(nil) && edge.capture() == nil, "an unset delay is removed again")
+    edge.restore(0.5)
+    expect(edge.capture() == 0.5, "a delay the user chose is kept")
+    edge.disable()
+    expect(edge.restore(0.5) && edge.capture() == 0.5, "and restored exactly")
+    edge.restore(nil)
+}
+
 func testVisibilityOrdering() {
     let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
     let topLeft = placementFrame(visible: screen, placement: .topLeft)
@@ -1125,9 +1405,13 @@ enum WindowResizerTests {
         testDragWindowCorners()
         testChangingDragDirection()
         testSteeringAlongEdges()
+        testSteeringByDirection()
+        testDragStartingAtSideEdge()
         testDragAcrossDisplays()
         testWindowMotion()
         testTilingPreferences()
+        testSpaceEdgePreference()
+        testVerticalSteps()
         testOcclusion()
         testSnapshotDisplayMapping()
         testSnapshotMatching()

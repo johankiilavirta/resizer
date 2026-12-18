@@ -185,6 +185,40 @@ struct TilingPreferences {
     }
 }
 
+/// Holding a dragged window against a screen edge makes the Dock switch to the next Space
+/// after `workspaces-edge-delay` seconds. There is no switch to turn that off, so a delay
+/// nobody will ever hold that long stands in for one.
+struct SpaceEdgePreference {
+    static let key = "workspaces-edge-delay" as CFString
+    static let disabledDelay = 3600.0
+
+    var domain = "com.apple.dock" as CFString
+
+    /// The delay that is set explicitly, or nil for the macOS default.
+    func capture() -> Double? {
+        CFPreferencesAppSynchronize(domain)
+        return (CFPreferencesCopyAppValue(Self.key, domain) as? NSNumber)?.doubleValue
+    }
+
+    /// Returns whether the value changed, so the Dock only restarts when it has to.
+    @discardableResult
+    func disable() -> Bool {
+        set(Self.disabledDelay)
+    }
+
+    @discardableResult
+    func restore(_ saved: Double?) -> Bool {
+        set(saved)
+    }
+
+    private func set(_ value: Double?) -> Bool {
+        guard capture() != value else { return false }
+        CFPreferencesSetAppValue(Self.key, value.map { NSNumber(value: $0) }, domain)
+        CFPreferencesAppSynchronize(domain)
+        return true
+    }
+}
+
 func isFramePlaced(_ frame: CGRect, visible: CGRect, placement: Placement) -> Bool {
     guard visible.width > 0, visible.height > 0 else { return false }
     let target = placementFrame(visible: visible, placement: placement)

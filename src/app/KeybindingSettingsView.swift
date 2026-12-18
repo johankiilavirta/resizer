@@ -164,8 +164,6 @@ struct KeybindingSettingsView: View {
                                 .rotationEffect(.degrees(45))
                         }
                     }
-                    .compositingGroup()
-                    .opacity(dragSnapEnabled ? 1.0 : 0.5)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
                 }
@@ -174,8 +172,8 @@ struct KeybindingSettingsView: View {
                 .accessibilityLabel("Snap windows by dragging")
                 .accessibilityValue(dragSnapEnabled ? "On" : "Off")
                 .help(dragSnapEnabled
-                      ? "Drag to a side for half, a corner for a quarter, or the top to fill. Hold Option to move freely. Click to restore macOS tiling."
-                      : "Turn on drag snapping. This replaces macOS tiling while WindowResizer is running.")
+                      ? "Drag to a side for half, a corner for a quarter, or the top to fill. Hold Option to move freely. Click to restore macOS tiling and switching Spaces at screen edges."
+                      : "Turn on drag snapping. This replaces macOS tiling and stops windows held at a screen edge from switching Spaces while WindowResizer is running.")
 
                 Button { appearance = appearance.next } label: {
                     Image(systemName: appearance.icon)
