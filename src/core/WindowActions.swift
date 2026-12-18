@@ -250,6 +250,51 @@ func minimalRaiseIndices(
     return Array(visible.reversed())
 }
 
+enum ArrowStep: Equatable {
+    case place(Placement)
+    case stay
+    case hide
+    /// Bring back what the last step down hid.
+    case unhide
+}
+
+/// The up and down arrows climb a side: its lower quarter, its half, its upper quarter.
+/// Down from the lower quarter, or from anywhere off a side, hides; up undoes that.
+func verticalStep(from current: Placement?, up: Bool) -> ArrowStep {
+    switch (current, up) {
+    case (.left?, true): return .place(.topLeft)
+    case (.right?, true): return .place(.topRight)
+    case (.left?, false): return .place(.bottomLeft)
+    case (.right?, false): return .place(.bottomRight)
+    case (.topLeft?, true), (.topRight?, true): return .stay
+    case (.topLeft?, false): return .place(.left)
+    case (.topRight?, false): return .place(.right)
+    case (.bottomLeft?, true): return .place(.left)
+    case (.bottomRight?, true): return .place(.right)
+    case (_, true): return .unhide
+    case (_, false): return .hide
+    }
+}
+
+/// Left and right move a quarter across to the other quarter on the same row, and keep
+/// it when it is already on that side. Anything else takes the half on that side.
+func horizontalStep(from current: Placement?, right: Bool) -> ArrowStep {
+    switch (current, right) {
+    case (.topLeft?, true): return .place(.topRight)
+    case (.topRight?, false): return .place(.topLeft)
+    case (.bottomLeft?, true): return .place(.bottomRight)
+    case (.bottomRight?, false): return .place(.bottomLeft)
+    case (.topLeft?, false), (.topRight?, true), (.bottomLeft?, false), (.bottomRight?, true): return .stay
+    default: return .place(right ? .right : .left)
+    }
+}
+
+/// The side or quarter a window fills, quarters first since a quarter also lies inside its half.
+func sidePlacement(of frame: CGRect, visible: CGRect) -> Placement? {
+    let order: [Placement] = [.topLeft, .bottomLeft, .topRight, .bottomRight, .left, .right]
+    return order.first { isFramePlaced(frame, visible: visible, placement: $0) }
+}
+
 private struct HistoryStep {
     var windows: [WindowState] = []
     var focused: Window?
@@ -268,6 +313,8 @@ final class WindowActions {
     private var redoStack: [HistoryStep] = []
     private var lastSplit: [Window] = []
     private var lastHide = HistoryStep()
+    /// Set while the last action was a step down that hid a window, so the next step up brings it back.
+    private var justHid = false
     private var observer: AXObserver?
 
     private init() {}
@@ -641,8 +688,43 @@ final class WindowActions {
         restoreStep(hidden, current: current)
     }
 
-    private func hide() {
-        guard let current = frontmostWindow(), let curGeom = getWindowGeometry(current) else { return }
+    private func step(right: Bool) {
+        guard let w = frontmostWindow(), let geom = getWindowGeometry(w) else { return }
+        let visible = displayForWindowFrame(geom.frame, in: displays()).visibleFrame
+        let current = geom.minimized ? nil : sidePlacement(of: geom.frame, visible: visible)
+        guard case .place(let placement) = horizontalStep(from: current, right: right) else { return }
+        pushUndo([w], known: [w: geom])
+        placeWindow(w, placement, geometry: geom)
+    }
+
+    private func step(up: Bool) {
+        if up && justHid {
+            justHid = false
+            unhide()
+            return
+        }
+        guard let w = frontmostWindow(), let geom = getWindowGeometry(w), !geom.minimized else {
+            if up { unhide() } else { NSSound.beep() }
+            return
+        }
+        let visible = displayForWindowFrame(geom.frame, in: displays()).visibleFrame
+        switch verticalStep(from: sidePlacement(of: geom.frame, visible: visible), up: up) {
+        case .place(let placement):
+            pushUndo([w], known: [w: geom])
+            placeWindow(w, placement, geometry: geom)
+        case .stay:
+            break
+        case .hide:
+            justHid = hide()
+        case .unhide:
+            unhide()
+        }
+    }
+
+    /// Hides the app instead of minimizing, so the window goes at once without the Dock's animation.
+    @discardableResult
+    private func hide() -> Bool {
+        guard let current = frontmostWindow(), let curGeom = getWindowGeometry(current) else { return false }
         let screens = displays()
         var known: [Window: WindowGeometry] = [current: curGeom]
         var targets = [current]
@@ -665,11 +747,11 @@ final class WindowActions {
             if !isFinder(w.pid) && !pids.insert(w.pid).inserted { continue }
             toHide.append(w)
         }
-        guard !toHide.isEmpty else { return }
+        guard !toHide.isEmpty else { return false }
 
         let saved = pushUndo(toHide, known: known)
         lastHide = saved
-        hideWindowStates(saved.windows)
+        return hideWindowStates(saved.windows) > 0
     }
 
     private func hideAll() {
@@ -711,14 +793,15 @@ final class WindowActions {
 
     func runAction(_ action: KeybindingAction, snapshot: [SnapshotWindow]) {
         actionsLog.notice("Action: \(action.rawValue, privacy: .public)")
+        if action != .unhide { justHid = false }
         switch action {
-        case .resizeLeft: place(.left)
-        case .resizeRight: place(.right)
+        case .resizeLeft: step(right: false)
+        case .resizeRight: step(right: true)
         case .fullscreen: place(.full)
         case .splitSideBySide: split(stacked: false)
         case .splitStacked: split(stacked: true)
-        case .hide: hide()
-        case .unhide: unhide()
+        case .hide: step(up: false)
+        case .unhide: step(up: true)
         case .hideAll: hideAll()
         case .undo: moveInHistory(from: &undoStack, to: &redoStack)
         case .redo: moveInHistory(from: &redoStack, to: &undoStack)
@@ -733,6 +816,7 @@ final class WindowActions {
 
     func pickWindows(_ picks: [PickTarget]) {
         guard !picks.isEmpty else { return }
+        justHid = false
         let start = CFAbsoluteTimeGetCurrent()
         let targets = picks.map(\.window)
         let geoms = parallelMap(targets) { getWindowGeometry($0) }
@@ -771,6 +855,7 @@ final class WindowActions {
     }
 
     func snapDraggedWindow(_ window: Window, from original: CGRect, current: CGRect, to target: CGRect, in visible: CGRect) {
+        justHid = false
         if target != original {
             pushUndo([window], known: [window: WindowGeometry(frame: original, minimized: false)])
         }

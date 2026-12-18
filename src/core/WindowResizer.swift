@@ -185,6 +185,40 @@ struct TilingPreferences {
     }
 }
 
+/// Holding a dragged window against a screen edge makes the Dock switch to the next Space
+/// after `workspaces-edge-delay` seconds. There is no switch to turn that off, so a delay
+/// nobody will ever hold that long stands in for one.
+struct SpaceEdgePreference {
+    static let key = "workspaces-edge-delay" as CFString
+    static let disabledDelay = 3600.0
+
+    var domain = "com.apple.dock" as CFString
+
+    /// The delay that is set explicitly, or nil for the macOS default.
+    func capture() -> Double? {
+        CFPreferencesAppSynchronize(domain)
+        return (CFPreferencesCopyAppValue(Self.key, domain) as? NSNumber)?.doubleValue
+    }
+
+    /// Returns whether the value changed, so the Dock only restarts when it has to.
+    @discardableResult
+    func disable() -> Bool {
+        set(Self.disabledDelay)
+    }
+
+    @discardableResult
+    func restore(_ saved: Double?) -> Bool {
+        set(saved)
+    }
+
+    private func set(_ value: Double?) -> Bool {
+        guard capture() != value else { return false }
+        CFPreferencesSetAppValue(Self.key, value.map { NSNumber(value: $0) }, domain)
+        CFPreferencesAppSynchronize(domain)
+        return true
+    }
+}
+
 func isFramePlaced(_ frame: CGRect, visible: CGRect, placement: Placement) -> Bool {
     guard visible.width > 0, visible.height > 0 else { return false }
     let target = placementFrame(visible: visible, placement: placement)
@@ -445,7 +479,32 @@ private func applyWindowFrame(
     return matched
 }
 
-func windowAtPoint(_ point: CGPoint) -> Window? {
+struct WindowHit {
+    let window: Window
+    let isDraggableChrome: Bool
+}
+
+func isDraggableChromeRole(_ role: String?, parentRole: String?) -> Bool {
+    switch role {
+    case kAXWindowRole, kAXToolbarRole, kAXGroupRole, kAXTabGroupRole, "AXWebArea":
+        return true
+    case kAXStaticTextRole:
+        return parentRole == kAXWindowRole || parentRole == kAXToolbarRole ||
+            parentRole == kAXGroupRole || parentRole == kAXTabGroupRole
+    default:
+        return false
+    }
+}
+
+private func axRole(_ element: AXUIElement) -> String? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .success else {
+        return nil
+    }
+    return value as? String
+}
+
+func windowHitAtPoint(_ point: CGPoint) -> WindowHit? {
     var element: AXUIElement?
     guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success,
           let element else {
@@ -453,15 +512,31 @@ func windowAtPoint(_ point: CGPoint) -> Window? {
     }
     var pid: pid_t = 0
     guard AXUIElementGetPid(element, &pid) == .success, pid != getpid() else { return nil }
-    if let window = windowFromElement(element) { return window }
+    if let window = windowFromElement(element) {
+        return WindowHit(window: window, isDraggableChrome: true)
+    }
 
     var owner: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &owner) == .success,
           let owner,
-          CFGetTypeID(owner) == AXUIElementGetTypeID() else {
+          CFGetTypeID(owner) == AXUIElementGetTypeID(),
+          let window = windowFromElement(owner as! AXUIElement) else {
         return nil
     }
-    return windowFromElement(owner as! AXUIElement)
+    let role = axRole(element)
+    var parentRole: String?
+    if role == kAXStaticTextRole {
+        var parent: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
+           let parent, CFGetTypeID(parent) == AXUIElementGetTypeID() {
+            parentRole = axRole(parent as! AXUIElement)
+        }
+    }
+    return WindowHit(window: window, isDraggableChrome: isDraggableChromeRole(role, parentRole: parentRole))
+}
+
+func windowAtPoint(_ point: CGPoint) -> Window? {
+    windowHitAtPoint(point)?.window
 }
 
 @discardableResult
