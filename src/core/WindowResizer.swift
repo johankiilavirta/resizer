@@ -418,42 +418,65 @@ private func withEnhancedUIDisabled(_ pid: pid_t, _ body: () -> Void) {
     body()
 }
 
-private func applyWindowFrame(_ w: Window, _ frame: CGRect, currentFrame: CGRect?, knownNotMinimized: Bool) -> Bool {
-    if !knownNotMinimized {
-        unminimize(w)
+// Accessibility can accept a resize flush with the Dock but extend the window
+// to the physical screen edge instead. Leave a point of clearance during the
+// resize only, then move the sized window to the exact preview origin.
+func applyFrame(
+    _ target: CGRect, from current: CGRect?, in visible: CGRect?,
+    move: (CGPoint) -> Bool, resize: (CGSize) -> Bool, read: () -> CGRect?
+) -> Bool {
+    var origin = target.origin
+    if let visible {
+        if target.maxY == visible.maxY, target.minY > visible.minY { origin.y -= 1 }
+        if target.maxX == visible.maxX, target.minX > visible.minX { origin.x -= 1 }
     }
 
-    var posOK: Bool
-    var sizeOK: Bool
-    if let currentFrame, shouldResizeBeforeMove(from: currentFrame, to: frame) {
-        sizeOK = setAXSize(w.element, kAXSizeAttribute, frame.size)
-        posOK = setAXPoint(w.element, kAXPositionAttribute, frame.origin)
-    } else {
-        posOK = setAXPoint(w.element, kAXPositionAttribute, frame.origin)
-        sizeOK = setAXSize(w.element, kAXSizeAttribute, frame.size)
-    }
-
-    if posOK && sizeOK, let now = getWindowFrame(w), !framesMatch(now, frame) {
-        if !originsMatch(now.origin, frame.origin) {
-            posOK = setAXPoint(w.element, kAXPositionAttribute, frame.origin)
+    func write(from frame: CGRect?) -> Bool {
+        if frame?.size == target.size { return move(target.origin) }
+        if origin != target.origin {
+            return move(origin) && resize(target.size) && move(target.origin)
         }
-        if !sizesMatch(now.size, frame.size) {
-            sizeOK = setAXSize(w.element, kAXSizeAttribute, frame.size)
+        if let frame, shouldResizeBeforeMove(from: frame, to: target) {
+            return resize(target.size) && move(target.origin)
         }
+        return move(target.origin) && resize(target.size)
     }
 
-    if !posOK || !sizeOK {
-        log.notice("Failed to set frame for pid \(w.pid) (pos: \(posOK), size: \(sizeOK))")
+    var previous = current
+    for _ in 0..<2 {
+        let accepted = write(from: previous)
+        guard let actual = read() else { return false }
+        if framesMatch(actual, target) { return true }
+        previous = actual
+        if !accepted { break }
     }
-    return posOK && sizeOK
+
+    // A minimum window size can make an exact fit impossible. Keep the
+    // window inside the work area without changing arbitrary undo frames.
+    if let visible, let final = previous, !visible.contains(final) {
+        let safe = CGPoint(
+            x: max(visible.minX, min(target.minX, visible.maxX - final.width)),
+            y: max(visible.minY, min(target.minY, visible.maxY - final.height))
+        )
+        if safe != final.origin { _ = move(safe) }
+    }
+    return false
 }
 
-private func setWindowFrame(_ w: Window, _ frame: CGRect, currentFrame: CGRect? = nil, knownNotMinimized: Bool = false) -> Bool {
-    var ok = false
-    withEnhancedUIDisabled(w.pid) {
-        ok = applyWindowFrame(w, frame, currentFrame: currentFrame, knownNotMinimized: knownNotMinimized)
+private func applyWindowFrame(
+    _ w: Window, _ frame: CGRect, currentFrame: CGRect?, knownNotMinimized: Bool, visible: CGRect? = nil
+) -> Bool {
+    if !knownNotMinimized { unminimize(w) }
+    let matched = applyFrame(
+        frame, from: currentFrame, in: visible,
+        move: { setAXPoint(w.element, kAXPositionAttribute, $0) },
+        resize: { setAXSize(w.element, kAXSizeAttribute, $0) },
+        read: { getWindowFrame(w) }
+    )
+    if !matched {
+        log.debug("Window frame differs from requested bounds for pid \(w.pid)")
     }
-    return ok
+    return matched
 }
 
 struct WindowHit {
@@ -517,8 +540,14 @@ func windowAtPoint(_ point: CGPoint) -> Window? {
 }
 
 @discardableResult
-func moveWindow(_ w: Window, to frame: CGRect, from current: CGRect?) -> Bool {
-    setWindowFrame(w, frame, currentFrame: current, knownNotMinimized: true)
+func moveWindow(
+    _ w: Window, to frame: CGRect, from current: CGRect, in visible: CGRect, minimized: Bool = false
+) -> Bool {
+    var ok = false
+    withEnhancedUIDisabled(w.pid) {
+        ok = applyWindowFrame(w, frame, currentFrame: current, knownNotMinimized: !minimized, visible: visible)
+    }
+    return ok
 }
 
 func raiseWindow(_ w: Window) {
@@ -543,7 +572,8 @@ func placeWindow(
     guard let geom = geometry ?? getWindowGeometry(w) else { return false }
     let visible = displayForWindowFrame(geom.frame, in: screens ?? displays()).visibleFrame
     guard visible.width > 0, visible.height > 0 else { return false }
-    let ok = setWindowFrame(w, placementFrame(visible: visible, placement: placement), currentFrame: geom.frame, knownNotMinimized: !geom.minimized)
+    let target = placementFrame(visible: visible, placement: placement)
+    let ok = moveWindow(w, to: target, from: geom.frame, in: visible, minimized: geom.minimized)
     if raise { raiseWindow(w) }
     return ok
 }
